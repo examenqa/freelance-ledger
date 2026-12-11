@@ -1736,3 +1736,9 @@ th {
     flex: 1 1 100%;
   }
 }
+
+.dialog-correction { display: grid; gap: 10px; margin: 4px 0 12px; padding-top: 10px; border-top: 1px solid #e2e8f0; }
+.dialog-correction.hidden { display: none; }
+.dialog-check { display: flex; gap: 8px; align-items: flex-start; font-size: .86rem; color: #334155; }
+.dialog-check input { width: auto; margin-top: 3px; }
+.dialog-correction textarea { min-height: 60px; }

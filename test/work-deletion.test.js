@@ -47,22 +47,24 @@ function harness(initial, failSave = false) {
   };
 }
 
-test("production work deletion blocks paid periods before confirmation or mutation", async () => {
+test("deleting work in a paid week keeps the paid payout and says so", async () => {
   const initial = fixture(); initial.payouts[0].paid = true;
   const h = harness(initial);
   await h.remove();
-  assert.equal(h.confirms(), 0);
-  assert.equal(h.writes.length, 0);
-  assert.match(h.alerts[0], /separately approved correction/);
-  assert.deepEqual(h.data(), initial);
+  assert.equal(h.confirms(), 1);
+  assert.equal(h.writes.length, 1);
+  const saved = h.writes[0].value;
+  assert.equal(saved.timeEntries.some(entry => entry.id === "remove"), false);
+  assert.deepEqual(saved.payouts, initial.payouts);
+  assert.match(h.alerts[0], /already marked paid, so the paid amount was left unchanged/);
 });
 
-test("paid status metadata blocks deletion even if the corresponding payout row is missing", async () => {
+test("a week marked paid only in the status map is not rebuilt after deleting work", async () => {
   const initial = fixture(); initial.payouts.shift(); initial.payoutPaymentStatus["e|2026-11-02|2026-11-08"] = { paid: true };
   const h = harness(initial);
   await h.remove();
-  assert.equal(h.writes.length, 0);
-  assert.deepEqual(h.data(), initial);
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual(h.writes[0].value.payouts, initial.payouts);
 });
 
 test("pending work deletion reconciles only its period from remaining stored financial values", async () => {
@@ -78,8 +80,7 @@ test("pending work deletion reconciles only its period from remaining stored fin
   assert.equal(affected.totalUsd, 21, "Use remaining stored total, never the current contract/rate price of 99");
   assert.equal(affected.totalInr, 1743);
   assert.deepEqual(saved.payouts.find(payout => payout.id === initial.payouts[1].id), initial.payouts[1]);
-  assert.equal(Object.hasOwn(saved.weeklyProgress, "e|ct|2026-11-02|2026-11-08"), false);
-  assert.deepEqual(saved.weeklyProgress["e|ct|2026-10-19|2026-10-25"], initial.weeklyProgress["e|ct|2026-10-19|2026-10-25"]);
+  assert.deepEqual(saved.weeklyProgress, initial.weeklyProgress, "Older progress markers are kept as stored");
 });
 
 test("failed pending-work deletion leaves work, payouts and progress metadata unchanged", async () => {

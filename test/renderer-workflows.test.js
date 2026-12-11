@@ -174,9 +174,11 @@ test("notes-only edits preserve historical rates/totals exactly, including absen
   assert.equal(h.writes[0].timeEntries[0].totalUsd, 48);
   h.fill({ ...workValues, editId: "legacy", weekStart: "2026-10-19", weekEnd: "2026-10-25", hours: "3", notes: "legacy new note" });
   await h.submit();
+  // An older entry with no saved pay rate stores the current rate when it is re-saved.
   const legacy = h.writes[1].timeEntries.find((item) => item.id === "legacy");
-  assert.equal(Object.hasOwn(legacy, "rateUsd"), false);
-  assert.equal(legacy.totalUsd, 0);
+  assert.equal(legacy.rateUsd, 19);
+  assert.equal(legacy.totalUsd, 57);
+  assert.equal(legacy.notes, "legacy new note");
 });
 
 test("financially changed work stores its applicable rate without rewriting other work", async () => {
@@ -336,7 +338,7 @@ test("new work ignores archived rates and rejects archived employees or contract
     blocked.fill(workValues);
     await blocked.submit();
     assert.equal(blocked.writes.length, 0, collection);
-    assert.match(blocked.get("#time-validation-message").textContent, /active employee/);
+    assert.match(blocked.get("#time-validation-message").textContent, /is archived .*Restore it in Setup/);
     assert.equal(blocked.call("employeeContractOptions", "employee").length, 0);
   }
 });
@@ -431,22 +433,6 @@ test("Time Save reset retains its week/employee/contract and unrelated form rese
   assert.equal(form.elements.contractId.value, "contract");
 });
 
-test("No work action saves metadata without creating work/payouts, and new work invalidates it", async () => {
-  const h = harness();
-  h.fill({ ...workValues, hours: "", notes: "" });
-  const button = { dataset: { progressAction: "no-work" } };
-  await h.call("handleWeeklyProgressAction", { target: { closest: () => button } });
-  assert.equal(h.writes.length, 1);
-  assert.equal(h.writes[0].timeEntries.length, 0);
-  assert.equal(h.writes[0].payouts.length, 0);
-  assert.equal(h.writes[0].weeklyProgress["employee|contract|2026-11-02|2026-11-08"].status, "no-work");
-  h.fill(workValues);
-  await h.submit();
-  assert.equal(h.writes.length, 2);
-  assert.equal(h.writes[1].weeklyProgress["employee|contract|2026-11-02|2026-11-08"], undefined);
-  assert.equal(h.writes[1].timeEntries[0].totalUsd, 66);
-});
-
 test("explicit dataset switch clears navigation restoration without changing financial records", () => {
   const h = harness();
   h.fill(workValues);
@@ -470,26 +456,25 @@ function paidWorkFixture() {
   return initial;
 }
 
-test("paid work financial edits and additions to that employee period require a separate correction", async () => {
+test("hours in a paid week still save, and the paid payout is kept and explained", async () => {
   const initial = paidWorkFixture();
   const changed = harness(initial);
   changed.fill({ ...workValues, editId: "paid-work", hours: "7" });
   await changed.submit();
-  assert.equal(changed.writes.length, 0);
-  assert.deepEqual(changed.data(), initial);
-  assert.match(changed.get("#time-validation-message").textContent, /separately approved correction/);
+  assert.equal(changed.writes.length, 1);
+  assert.equal(changed.writes[0].timeEntries[0].hours, 7);
+  assert.deepEqual(changed.writes[0].payouts, initial.payouts);
+  assert.deepEqual(changed.writes[0].payoutPaymentStatus, initial.payoutPaymentStatus);
+  assert.match(changed.get("#time-validation-message").textContent, /Saved 7 hrs .*already marked paid, so the paid amount was left unchanged/);
   const additionData = paidWorkFixture();
   additionData.contracts.push({ ...additionData.contracts[0], id: "another-contract" });
   additionData.employeeRates.push({ ...additionData.employeeRates[0], id: "another-rate", contractId: "another-contract" });
   const addition = harness(additionData);
   addition.fill({ ...workValues, contractId: "another-contract" });
   await addition.submit();
-  assert.equal(addition.writes.length, 0, "Paid employee periods include work on another contract");
-  assert.match(addition.get("#time-validation-message").textContent, /paid payout/);
-  const moved = harness(initial);
-  moved.fill({ ...workValues, editId: "paid-work", weekStart: "2026-11-09", weekEnd: "2026-11-15" });
-  await moved.submit();
-  assert.equal(moved.writes.length, 0, "Moving work out of a paid period must also block");
+  assert.equal(addition.writes.length, 1, "Another contract's work in a paid week is not blocked");
+  assert.equal(addition.writes[0].timeEntries.length, 2);
+  assert.deepEqual(addition.writes[0].payouts, additionData.payouts);
 });
 
 test("paid-period notes-only edits preserve stored financial and payout snapshots exactly", async () => {
@@ -505,16 +490,16 @@ test("paid-period notes-only edits preserve stored financial and payout snapshot
   assert.deepEqual(h.writes[0].payoutPaymentStatus, initial.payoutPaymentStatus);
 });
 
-test("paid status-map-only periods are protected even without a generated payout row", async () => {
+test("a week marked paid only in the status map is not rebuilt by new work", async () => {
   const initial = paidWorkFixture();
   initial.payouts = [];
   initial.timeEntries = [];
   const h = harness(initial);
   h.fill(workValues);
   await h.submit();
-  assert.equal(h.writes.length, 0);
-  assert.match(h.get("#time-validation-message").textContent, /paid payout/);
-  assert.equal(h.call("paidPayoutsAffectedByWorkChange", { ...workValues }, null).length, 1);
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].payouts.length, 0);
+  assert.match(h.get("#time-validation-message").textContent, /already marked paid/);
 });
 
 test("failed work persistence restores memory/progress and a retry can save without phantom overlap", async () => {
@@ -532,48 +517,14 @@ test("failed work persistence restores memory/progress and a retry can save with
   assert.equal(h.writes.length, 0);
   assert.deepEqual(h.data(), initial);
   assert.equal(h.get("#time-form").elements.hours.value, "6");
-  assert.match(h.get("#time-validation-message").textContent, /Work was not saved/);
+  assert.match(h.get("#time-validation-message").textContent, /Hours were not saved because the data file could not be written: synthetic disk failure/);
   await h.submit();
   assert.equal(h.writes.length, 1);
   assert.equal(h.writes[0].timeEntries.length, 1);
   assert.equal(h.writes[0].timeEntries[0].rateUsd, 11);
   assert.equal(h.writes[0].timeEntries[0].totalUsd, 66);
   assert.equal(h.writes[0].payouts[0].totalUsd, 66);
-  assert.equal(h.writes[0].weeklyProgress["employee|contract|2026-11-02|2026-11-08"], undefined);
-});
-
-test("No work is rejected for unsaved drafts and for a week with overlapping records", async () => {
-  const h = harness();
-  h.fill(workValues);
-  const button = { dataset: { progressAction: "no-work" } };
-  await h.call("handleWeeklyProgressAction", { target: { closest: () => button } });
-  assert.equal(h.writes.length, 0);
-  assert.match(h.get("#weekly-progress").innerHTML, /Save or clear unsaved hours/);
-  const initial = fixture();
-  initial.timeEntries = [{ id: "work", ...workValues, hours: 6, rateUsd: 11, totalUsd: 66 }];
-  const occupied = harness(initial);
-  occupied.fill({ ...workValues, hours: "", notes: "" });
-  await occupied.call("handleWeeklyProgressAction", { target: { closest: () => button } });
-  assert.equal(occupied.writes.length, 0);
-  assert.deepEqual(occupied.data().timeEntries, initial.timeEntries);
-  assert.match(occupied.get("#weekly-progress").innerHTML, /overlapping work entries/);
-});
-
-test("progress history presents gaps without implying completion and pages without changing form data", async () => {
-  const initial = fixture();
-  initial.timeEntries = [{ id: "work", ...workValues, hours: 6, rateUsd: 11, totalUsd: 66 }];
-  const h = harness(initial);
-  h.fill({ ...workValues, weekStart: "2026-11-09", weekEnd: "2026-11-15", hours: "", notes: "" });
-  h.call("renderWeeklyProgress");
-  const panel = h.get("#weekly-progress");
-  assert.match(panel.innerHTML, /Recorded — completion unconfirmed/);
-  assert.match(panel.innerHTML, /No entry means unrecorded/);
-  assert.match(panel.innerHTML, /does not confirm earlier weeks/);
-  const oldHtml = panel.innerHTML;
-  await h.call("handleWeeklyProgressAction", { target: { closest: () => ({ dataset: { progressAction: "earlier" } }) } });
-  assert.notEqual(panel.innerHTML, oldHtml);
-  assert.equal(h.get("#time-form").elements.weekStart.value, "2026-11-09");
-  assert.equal(h.writes.length, 0);
+  assert.deepEqual(h.writes[0].weeklyProgress, initial.weeklyProgress, "Older progress markers are kept as stored");
 });
 
 test("rate assignment retains archived history while replacing the active assignment only", async () => {
@@ -589,25 +540,6 @@ test("rate assignment retains archived history while replacing the active assign
   assert.deepEqual(h.writes[0].employeeRates[0], archived);
   assert.equal(h.call("activeEmployeeRate", "employee", "contract").rateUsd, 13);
   assert.deepEqual(h.writes[0].timeEntries, initial.timeEntries);
-});
-
-test("explicit Complete requires recorded work and Clear removes only progress metadata", async () => {
-  const initial = fixture();
-  initial.timeEntries = [{ id: "work", ...workValues, hours: 6, rateUsd: 11, totalUsd: 66 }];
-  const h = harness(initial);
-  const action = (name) => ({ target: { closest: () => ({ dataset: { progressAction: name } }) } });
-  h.fill({ ...workValues, weekStart: "2026-11-09", weekEnd: "2026-11-15", hours: "", notes: "" });
-  await h.call("handleWeeklyProgressAction", action("complete"));
-  assert.equal(h.writes.length, 0);
-  assert.match(h.get("#weekly-progress").innerHTML, /Record work before/);
-  h.fill({ ...workValues, hours: "", notes: "" });
-  await h.call("handleWeeklyProgressAction", action("complete"));
-  assert.equal(h.writes[0].weeklyProgress["employee|contract|2026-11-02|2026-11-08"].status, "complete");
-  assert.deepEqual(h.writes[0].timeEntries, initial.timeEntries);
-  assert.deepEqual(h.writes[0].payouts, initial.payouts);
-  await h.call("handleWeeklyProgressAction", action("clear"));
-  assert.equal(h.writes[1].weeklyProgress["employee|contract|2026-11-02|2026-11-08"], undefined);
-  assert.deepEqual(h.writes[1].timeEntries, initial.timeEntries);
 });
 
 test("payout failed save keeps the dialog/values and original status until a successful retry", async () => {
@@ -630,7 +562,6 @@ test("payout failed save keeps the dialog/values and original status until a suc
   assert.equal(h.get("#payout-paid-date").value, "2026-11-21");
   assert.equal(h.get("#payout-paid-transaction").value, "SYNTHETIC-RETRY");
   assert.match(h.get("#payout-paid-message").textContent, /Payment was not saved/);
-  assert.equal(h.call("paidPayoutsAffectedByWorkChange", initial.timeEntries[0], null).length, 0, "Unsaved paid status must not block work as if it were real");
   h.window.tracker.saveData = persist;
   await h.get("#payout-paid-save").dispatch("click");
   await pending;
@@ -670,4 +601,106 @@ test("rate failed save retains the original assignment and retry uses the preser
   assert.equal(h.writes.length, 1);
   assert.equal(h.call("activeEmployeeRate", "employee", "contract").rateUsd, 13);
   assert.deepEqual(h.writes[0].employeeRates[0], initial.employeeRates[0]);
+});
+
+test("Where you left off lists each contract's last entry and Continue fills the next week", async () => {
+  const initial = fixture();
+  initial.contracts.push({ ...initial.contracts[0], id: "second", name: "Second synthetic contract" });
+  initial.employeeRates.push({ ...initial.employeeRates[0], id: "second-rate", contractId: "second" });
+  initial.timeEntries = [
+    { id: "late", ...workValues, weekStart: "2026-10-26", weekEnd: "2026-11-01", hours: 7, rateUsd: 11, totalUsd: 77 },
+    { id: "early", ...workValues, weekStart: "2026-10-19", weekEnd: "2026-10-25", hours: 12.5, rateUsd: 11, totalUsd: 137.5 },
+  ];
+  const h = harness(initial);
+  h.fill({ employeeId: "employee", contractId: "", hours: "", notes: "", editId: "" });
+  h.call("renderWeeklyProgress");
+  const html = h.get("#weekly-progress").innerHTML;
+  assert.match(html, /Where you left off/);
+  assert.match(html, /2026-10-26 to 2026-11-01<br><small>7 hrs/);
+  assert.match(html, /data-progress-start="2026-11-02" data-progress-end="2026-11-08">Log next week/);
+  assert.match(html, /No entries yet/);
+  assert.doesNotMatch(html, /Mark week complete|Confirm No work|Earlier 12 weeks/);
+  const button = { dataset: { progressAction: "continue", progressEmployee: "employee", progressContract: "contract", progressStart: "2026-11-02", progressEnd: "2026-11-08" } };
+  h.call("handleWeeklyProgressAction", { target: { closest: () => button } });
+  const form = h.get("#time-form");
+  assert.equal(form.elements.contractId.value, "contract");
+  assert.equal(form.elements.weekStart.value, "2026-11-02");
+  assert.equal(form.elements.weekEnd.value, "2026-11-08");
+  assert.equal(form.elements.hours.focused, true);
+  assert.equal(h.writes.length, 0, "Viewing or continuing never writes data");
+});
+
+test("hours save without any employee pay rate and create no payout", async () => {
+  const initial = fixture();
+  initial.employeeRates = [];
+  const h = harness(initial);
+  assert.deepEqual(h.call("employeeContractOptions", "employee").map(([id]) => id), ["contract"], "Contracts are offered without a rate");
+  h.fill(workValues);
+  await h.submit();
+  assert.equal(h.writes.length, 1);
+  const entry = h.writes[0].timeEntries[0];
+  assert.equal(entry.hours, 6);
+  assert.equal(entry.noPayout, true);
+  assert.equal(Object.hasOwn(entry, "rateUsd"), false);
+  assert.equal(h.writes[0].payouts.length, 0);
+  assert.match(h.get("#time-validation-message").textContent, /^Saved 6 hrs for 2026-11-02 to 2026-11-08\.$/);
+  const gross = h.call("timeEntryGrossTotal", entry);
+  assert.equal(gross, 150, "Income still uses the contract price");
+});
+
+test("adding a pay rate later and changing the hours links the entry to payouts again", async () => {
+  const initial = fixture();
+  initial.timeEntries = [{ id: "own", ...workValues, hours: 6, noPayout: true }];
+  const h = harness(initial);
+  h.fill({ ...workValues, editId: "own", hours: "7" });
+  await h.submit();
+  const entry = h.writes[0].timeEntries[0];
+  assert.equal(entry.rateUsd, 11);
+  assert.equal(Object.hasOwn(entry, "noPayout"), false);
+  assert.equal(h.writes[0].payouts[0].totalUsd, 77);
+});
+
+test("a paid payout can be corrected to match edited hours, with the change and note logged", async () => {
+  const initial = paidWorkFixture();
+  const h = harness(initial);
+  h.fill({ ...workValues, editId: "paid-work", hours: "7" });
+  await h.submit();
+  assert.equal(h.data().payouts[0].totalUsd, 66, "Saving hours alone keeps the paid amount");
+  await h.call("savePayoutPayment", initial.payouts[0].id, { paidDate: "2026-11-20", transactionId: "SYNTHETIC-PAID", recalculate: true, note: "Logged one hour too few" });
+  const payout = h.data().payouts[0];
+  assert.equal(payout.paid, true);
+  assert.equal(payout.paidDate, "2026-11-20");
+  assert.equal(payout.totalHours, 7);
+  assert.equal(payout.totalUsd, 77);
+  assert.equal(payout.corrections.length, 1);
+  assert.equal(payout.corrections[0].note, "Logged one hour too few");
+  assert.match(payout.corrections[0].changes[0], /6 hrs \/ \$66\.00 → 7 hrs \/ \$77\.00/);
+  assert.match(payout.note, /Correction .*Logged one hour too few/);
+  assert.deepEqual(h.data().payoutPaymentStatus[initial.payouts[0].id], { paid: true, paidDate: "2026-11-20", transactionId: "SYNTHETIC-PAID" });
+});
+
+test("a payout marked paid by mistake can be marked not paid, and then follows the hours again", async () => {
+  const initial = paidWorkFixture();
+  const h = harness(initial);
+  await h.call("savePayoutPayment", initial.payouts[0].id, { unpaid: true, note: "Wrong week" });
+  let payout = h.data().payouts[0];
+  assert.equal(payout.paid, false);
+  assert.equal(payout.paidDate, "");
+  assert.equal(payout.transactionId, "");
+  assert.match(payout.corrections[0].changes[0], /Marked not paid \(was paid 2026-11-20, SYNTHETIC-PAID\)/);
+  assert.equal(h.data().payoutPaymentStatus[initial.payouts[0].id].paid, false);
+  h.fill({ ...workValues, editId: "paid-work", hours: "7" });
+  await h.submit();
+  payout = h.data().payouts[0];
+  assert.equal(payout.totalUsd, 77);
+});
+
+test("first-time Paid on a pending payout records no correction", async () => {
+  const initial = paidWorkFixture();
+  initial.payouts[0].paid = false;
+  initial.payoutPaymentStatus = {};
+  const h = harness(initial);
+  await h.call("savePayoutPayment", initial.payouts[0].id, { paidDate: "2026-11-19", transactionId: "T1" });
+  assert.equal(h.data().payouts[0].paid, true);
+  assert.equal(h.data().payouts[0].corrections, undefined);
 });

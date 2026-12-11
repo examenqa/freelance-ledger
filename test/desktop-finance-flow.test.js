@@ -184,11 +184,13 @@ test("work → disk save → reopen → incoming/paid payout → reopen exports 
   assert.equal(paid.totalUsd, 66); assert.equal(paid.totalInr, 5494.5);
 
   const final = await session(openStore());
-  const beforeBlocked = await fs.readFile(file, "utf8");
+  // Hours in a paid week can still be corrected; the paid payout snapshot is kept unchanged.
   final.fill({ ...workValues, editId: newWork.id, hours: "7" }); await final.submit();
-  assert.equal(await fs.readFile(file, "utf8"), beforeBlocked, "Paid-period financial edit must not reach the real file writer");
-  assert.match(final.get("#time-validation-message").textContent, /separately approved correction/);
-  final.fill({ ...workValues, editId: newWork.id, notes: "Synthetic paid-period note only" }); await final.submit();
+  saved = JSON.parse(await fs.readFile(file, "utf8"));
+  assert.equal(saved.timeEntries.find((entry) => entry.id === newWork.id).hours, 7);
+  assert.deepEqual(saved.payouts.find((payout) => payout.id === payoutId), paid);
+  assert.match(final.get("#time-validation-message").textContent, /already marked paid, so the paid amount was left unchanged/);
+  final.fill({ ...workValues, editId: newWork.id, hours: "6", notes: "Synthetic paid-period note only" }); await final.submit();
   saved = JSON.parse(await fs.readFile(file, "utf8"));
   assert.deepEqual(saved.payouts.find((payout) => payout.id === payoutId), paid);
   assert.deepEqual(saved.timeEntries.find((entry) => entry.id === "history"), initial.timeEntries[0]);

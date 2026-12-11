@@ -18,7 +18,7 @@ test("financial work requires finite positive hours and points zero work toward 
     const result = validateWorkEntry({ ...values, hours });
     assert.equal(result.valid, false, hours);
     assert.equal(result.errors[0].field, "hours");
-    assert.match(result.errors[0].message, /No work/);
+    assert.match(result.errors[0].message, /greater than 0/);
   }
   assert.equal(validateWorkEntry({ ...values, hours: "0.25" }).valid, true);
 });

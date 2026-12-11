@@ -9,7 +9,7 @@ Freelance Ledger is built for freelancers and small agencies that need to connec
 ## What you can do
 
 - **Manage clients and contracts:** Organize work sources, clients, contracts, employees, and rates.
-- **Track weekly work:** Record hours, review entered weeks and gaps, and pick up where you left off.
+- **Track weekly work:** Record hours and see, for each contract, the last week you logged and the next one to log.
 - **Review incoming payments:** Sort and filter the payment queue, select related entries, and record receipts and deductions.
 - **Manage employee payouts:** Review scheduled payments and record paid dates and transaction references.
 - **Track expenses and GST:** Group expenses by type and prepare GST RCM reports.
@@ -53,7 +53,7 @@ npm start
 ## Your first workflow
 
 1. Open **Setup** to add work sources, clients, contracts, employees, and rates.
-2. Enter hours in **Weekly Work** and use its progress view to review earlier periods.
+2. Enter hours in **Weekly Work**; the **Where you left off** panel shows the next week to log for each contract.
 3. Record receipts in **Incoming**, employee payments in **Payouts**, and costs in **Expenses**.
 4. Open **Analytics** for trends and breakdowns, or **Records** to review history and generate reports.
 
