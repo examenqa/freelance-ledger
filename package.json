@@ -1,6 +1,6 @@
 {
   "name": "examenqa-payment-tracker",
-  "version": "0.3.0-rc.1",
+  "version": "0.4.0",
   "private": true,
   "author": "ExamenQA",
   "description": "Simple desktop tracker for USD payments, INR reference, payouts, expenses, and GST RCM.",
@@ -11,8 +11,8 @@
     "dist": "electron-builder --win nsis"
   },
   "devDependencies": {
-    "electron": "^38.2.2",
-    "electron-builder": "^26.8.1"
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.examenqa.paymenttracker",
@@ -43,5 +43,8 @@
       "installerIcon": "src/assets/app-icon.ico",
       "uninstallerIcon": "src/assets/app-icon.ico"
     }
+  },
+  "overrides": {
+    "tar": "^8.1.7"
   }
 }

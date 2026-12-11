@@ -4,7 +4,7 @@ Track client work, payments, employee payouts, and expenses in one Windows deskt
 
 Freelance Ledger is built for freelancers and small agencies that need to connect the hours they record with the money they receive and pay out. Financial data is stored locally, and the Analytics tab helps you explore it by month, client, contract, or employee where that breakdown is supported.
 
-**Status:** Prerelease (`0.3.0-rc.1`). Source code is available here; a downloadable Windows installer has not been published yet.
+**Status:** Prerelease (`0.4.0`). Source code is available here; a downloadable Windows installer has not been published yet.
 
 ## What you can do
 
