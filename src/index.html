@@ -395,6 +395,26 @@
       </div>
     </div>
 
+    <div id="contract-close-modal" class="dialog-overlay hidden" aria-hidden="true">
+      <div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="contract-close-title">
+        <p class="eyebrow">Contract</p>
+        <h3 id="contract-close-title">Close contract</h3>
+        <p id="contract-close-question" class="dialog-question"></p>
+        <div class="dialog-field">
+          <label for="contract-close-date">Contract ended on</label>
+          <input id="contract-close-date" type="date" />
+        </div>
+        <div class="dialog-field">
+          <label for="contract-close-note">Note (optional)</label>
+          <input id="contract-close-note" type="text" placeholder="For example: project finished" />
+        </div>
+        <div class="dialog-actions">
+          <button id="contract-close-save" type="button">Close Contract</button>
+          <button id="contract-close-cancel" type="button" class="secondary-button">Cancel</button>
+        </div>
+      </div>
+    </div>
+
     <script src="./shared/calculations.js"></script>
     <script src="./shared/incoming-payment-updates.js"></script>
     <script src="./shared/financial-display.js"></script>

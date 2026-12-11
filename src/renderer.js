@@ -636,10 +636,20 @@ function isActiveSetupItem(collection, itemOrId) {
   return true;
 }
 
-function activeEmployeeRate(employeeId, selectedContractId) {
+// A closed contract is a contract with archived: true (plus an optional closedDate and
+// closedNote). It is hidden from new work, but its existing hours stay correctable.
+function isClosedContract(contractOrId) {
+  const contract = typeof contractOrId === "object" ? contractOrId : byId(data.contracts || [], contractOrId);
+  return Boolean(contract && contract.archived === true && isActiveSetupItem("contracts", { ...contract, archived: false }));
+}
+
+function activeEmployeeRate(employeeId, selectedContractId, options = {}) {
   const contractId = selectedContractId === "__agency__" ? "" : selectedContractId || "";
-  if (!isActiveSetupItem("employees", employeeId) || (contractId && !isActiveSetupItem("contracts", contractId))) return null;
-  const available = data.employeeRates.filter((rate) => rate.employeeId === employeeId && isActiveSetupItem("employeeRates", rate));
+  const allowClosed = Boolean(options.allowClosedContract && contractId && isClosedContract(contractId));
+  if (!isActiveSetupItem("employees", employeeId) || (contractId && !allowClosed && !isActiveSetupItem("contracts", contractId))) return null;
+  const usable = (rate) => isActiveSetupItem("employeeRates", rate)
+    || (allowClosed && rate.archived !== true && rate.contractId === contractId);
+  const available = data.employeeRates.filter((rate) => rate.employeeId === employeeId && usable(rate));
   return available.find((rate) => (rate.contractId || "") === contractId) || (contractId ? available.find((rate) => !rate.contractId) : null) || null;
 }
 
@@ -2213,7 +2223,7 @@ function historicalSelectChoice(select, selected) {
   const expected = select.name === "contractId" ? original.contractId || "__agency__" : original[select.name];
   if (expected !== selected) return null;
   const type = select.dataset.options;
-  if (["contracts", "employee-contracts", "payroll-contracts"].includes(type)) return [selected, `${contractName(selected)} (historical selection)`];
+  if (["contracts", "employee-contracts", "payroll-contracts"].includes(type)) return [selected, `${contractName(selected)} (${isClosedContract(selected) ? "closed" : "historical selection"})`];
   const collection = { employees: "employees", sources: "sources", clients: "clients", "source-clients": "clients", "expense-types": "expenseTypes" }[type];
   const item = collection ? byId(data[collection], selected) : null;
   return collection ? [selected, `${item?.name || `Unknown ${collection}`} (historical selection)`] : null;
@@ -2417,6 +2427,10 @@ async function removeItem(collectionName, itemId, label) {
     const counts = lifecycle.dependencyCounts(data, collectionName, itemId);
     const names = { clients: "clients", contracts: "contracts", employeeRates: "employee rates", timeEntries: "weekly work entries", incomingPayments: "incoming payments", payouts: "payouts", expenses: "expenses", weeklyFxRates: "weekly FX rates", weeklyProgress: "week progress markers" };
     const summary = Object.entries(counts).map(([name, count]) => `${count} ${names[name] || name}`).join(", ");
+    if (summary && collectionName === "contracts" && !item.archived) {
+      if (confirm(`Cannot delete ${label}: linked records include ${summary}.\n\nClose this contract instead? It will be hidden from Weekly Work, and all its records and reports stay unchanged. You can reopen it later.`)) await closeContract(itemId);
+      return;
+    }
     if (summary) {
       if (item.archived) {
         alert(`This item cannot be deleted because it has linked history: ${summary}. It is already archived; its history is preserved.`);
@@ -2449,6 +2463,84 @@ async function setSetupArchived(collectionName, itemId, archived) {
     await save(nextData, { backupReason: "destructive" });
   } catch (error) {
     alert(`${archived ? "Archive" : "Restore"} failed. ${error.message || "Please try again."}`);
+  }
+}
+
+function openContractCloseDialog(contract) {
+  const modal = document.querySelector("#contract-close-modal");
+  if (!modal) return Promise.resolve(null);
+  const question = modal.querySelector("#contract-close-question");
+  const dateField = modal.querySelector("#contract-close-date");
+  const noteField = modal.querySelector("#contract-close-note");
+  const saveButton = modal.querySelector("#contract-close-save");
+  const cancelButton = modal.querySelector("#contract-close-cancel");
+  if (!question || !dateField || !noteField || !saveButton || !cancelButton) return Promise.resolve(null);
+
+  const lastWork = (data.timeEntries || [])
+    .filter((entry) => entry.contractId === contract.id && entry.weekEnd)
+    .map((entry) => entry.weekEnd)
+    .sort()
+    .pop();
+  question.textContent = `${contractName(contract.id)} will be hidden from Weekly Work. Its hours, payments and reports stay as they are, past hours can still be corrected, and you can reopen it any time.${lastWork ? ` Last hours logged: week ending ${lastWork}.` : ""}`;
+  dateField.value = lastWork || dateInput(new Date());
+  noteField.value = "";
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  dateField.focus();
+
+  return new Promise((resolve) => {
+    const handleBackdrop = (event) => { if (event.target === modal) cleanup(null); };
+    const handleKeydown = (event) => { if (event.key === "Escape") cleanup(null); };
+    const cleanup = (result) => {
+      modal.classList.add("hidden");
+      modal.setAttribute("aria-hidden", "true");
+      saveButton.removeEventListener("click", handleSave);
+      cancelButton.removeEventListener("click", handleCancel);
+      modal.removeEventListener("click", handleBackdrop);
+      window.removeEventListener("keydown", handleKeydown);
+      resolve(result);
+    };
+    const handleSave = () => cleanup({ closedDate: dateField.value || "", closedNote: noteField.value.trim() });
+    const handleCancel = () => cleanup(null);
+    saveButton.addEventListener("click", handleSave);
+    cancelButton.addEventListener("click", handleCancel);
+    modal.addEventListener("click", handleBackdrop);
+    window.addEventListener("keydown", handleKeydown);
+  });
+}
+
+// Closing only marks the contract; no hours, payments, payouts or rates are changed.
+async function closeContract(contractId, details) {
+  const contract = byId(data.contracts, contractId);
+  if (!contract || contract.archived === true) return;
+  const answer = details || await openContractCloseDialog(contract);
+  if (!answer) return;
+  const nextData = structuredClone(data);
+  const item = nextData.contracts.find((row) => row.id === contractId);
+  item.archived = true;
+  if (answer.closedDate) item.closedDate = answer.closedDate;
+  else delete item.closedDate;
+  if (answer.closedNote) item.closedNote = answer.closedNote;
+  else delete item.closedNote;
+  try {
+    await save(nextData, { backupReason: "destructive" });
+  } catch (error) {
+    alert(`Closing the contract failed. ${error.message || "Please try again."}`);
+  }
+}
+
+async function reopenContract(contractId) {
+  const contract = byId(data.contracts, contractId);
+  if (!contract || contract.archived !== true) return;
+  const nextData = structuredClone(data);
+  const item = nextData.contracts.find((row) => row.id === contractId);
+  delete item.archived;
+  delete item.closedDate;
+  delete item.closedNote;
+  try {
+    await save(nextData, { backupReason: "destructive" });
+  } catch (error) {
+    alert(`Reopening the contract failed. ${error.message || "Please try again."}`);
   }
 }
 
@@ -2736,11 +2828,19 @@ function openIncomingReceivedDateDialog(sourceRow) {
 }
 
 function setupStateBadge(collection, item) {
+  if (collection === "contracts" && isClosedContract(item)) {
+    return ` <span class="pill">Closed${item.closedDate ? ` ${escapeUiText(item.closedDate)}` : ""}</span>${item.closedNote ? `<br><small>${escapeUiText(item.closedNote)}</small>` : ""}`;
+  }
   if (item.archived === true) return ' <span class="pill warn">Archived</span>';
   return isActiveSetupItem(collection, item) ? "" : ' <span class="pill warn">Unavailable parent</span>';
 }
 
 function setupItemAction(collection, item, label) {
+  if (collection === "contracts") {
+    return item.archived === true
+      ? `<button class="secondary-button" type="button" data-reopen-contract data-id="${escapeUiText(item.id)}">Reopen</button>`
+      : `<button class="secondary-button" type="button" data-close-contract data-id="${escapeUiText(item.id)}">Close contract</button> ${deleteButton(collection, item.id, label)}`;
+  }
   return item.archived === true
     ? `<button class="secondary-button" type="button" data-restore-collection="${collection}" data-id="${escapeUiText(item.id)}">Restore</button>`
     : deleteButton(collection, item.id, label);
@@ -2793,7 +2893,7 @@ function renderTables() {
 
   document.querySelector("#contracts-table").innerHTML = table(
     ["Short Name", "Source", "Type", "Price", "Notes", "Action"],
-    data.contracts.map((contract) => {
+    [...data.contracts].sort((a, b) => Number(a.archived === true) - Number(b.archived === true)).map((contract) => {
       const source = byId(data.sources, contract.sourceId);
       return [
         `${escapeUiText(contractName(contract.id))}${setupStateBadge("contracts", contract)}`,
@@ -3538,7 +3638,10 @@ function bindForms() {
     const contractId = values.contractId === "__agency__" ? "" : values.contractId;
     const existingEntry = editId ? byId(data.timeEntries, editId) : null;
     // Re-saving an older entry that has no saved pay rate stores the current rate, when one exists.
-    const fillsMissingRate = Boolean(validation.unchangedFinancialEdit && existingEntry && existingEntry.noPayout !== true && !hasSavedPayFields(existingEntry) && activeEmployeeRate(values.employeeId, contractId));
+    // Hours already logged on a contract that was later closed stay correctable.
+    const correctingClosedContract = Boolean(existingEntry && contractId && (existingEntry.contractId || "") === contractId && isClosedContract(contractId));
+    const rateOptions = { allowClosedContract: correctingClosedContract };
+    const fillsMissingRate = Boolean(validation.unchangedFinancialEdit && existingEntry && existingEntry.noPayout !== true && !hasSavedPayFields(existingEntry) && activeEmployeeRate(values.employeeId, contractId, rateOptions));
     const unchangedFinancialEdit = validation.unchangedFinancialEdit && !fillsMissingRate;
     if (!values.employeeId || !values.contractId) {
       const message = document.querySelector("#time-validation-message");
@@ -3546,15 +3649,18 @@ function bindForms() {
       form.elements[values.employeeId ? "contractId" : "employeeId"].focus();
       return;
     }
-    if (!unchangedFinancialEdit && (!isActiveSetupItem("employees", values.employeeId) || (contractId && !isActiveSetupItem("contracts", contractId)))) {
+    if (!unchangedFinancialEdit && (!isActiveSetupItem("employees", values.employeeId) || (contractId && !correctingClosedContract && !isActiveSetupItem("contracts", contractId)))) {
       const message = document.querySelector("#time-validation-message");
-      const archived = !isActiveSetupItem("employees", values.employeeId) ? employeeName(values.employeeId) : contractName(contractId);
-      if (message) message.textContent = `Hours were not saved: ${archived} is archived (or its source or client is). Restore it in Setup, or choose another, then click Save Time again.`;
+      const employeeInactive = !isActiveSetupItem("employees", values.employeeId);
+      const archived = employeeInactive ? employeeName(values.employeeId) : contractName(contractId);
+      if (message) message.textContent = !employeeInactive && isClosedContract(contractId)
+        ? `Hours were not saved: ${archived} is closed. Reopen it in Setup to log new hours, or choose another contract, then click Save Time again.`
+        : `Hours were not saved: ${archived} is archived (or its source or client is). Restore it in Setup, or choose another, then click Save Time again.`;
       return;
     }
     // A pay rate is optional. Without one the hours are saved for income and reports only
     // and create no employee payout.
-    const rate = unchangedFinancialEdit ? null : activeEmployeeRate(values.employeeId, contractId);
+    const rate = unchangedFinancialEdit ? null : activeEmployeeRate(values.employeeId, contractId, rateOptions);
     const hours = toNumber(values.hours);
     const effectiveRateUsd = unchangedFinancialEdit || !rate ? null : effectiveRateForEntry({
       employeeId: values.employeeId,
@@ -3783,6 +3889,16 @@ async function importAvailableData() {
 
 function bindDataRecovery() {
   document.body.addEventListener("click", async event => {
+    const closeButton = event.target.closest("[data-close-contract]");
+    if (closeButton) {
+      await closeContract(closeButton.dataset.id);
+      return;
+    }
+    const reopenButton = event.target.closest("[data-reopen-contract]");
+    if (reopenButton) {
+      await reopenContract(reopenButton.dataset.id);
+      return;
+    }
     const restore = event.target.closest("[data-restore-collection]");
     if (restore) {
       await setSetupArchived(restore.dataset.restoreCollection, restore.dataset.id, false);

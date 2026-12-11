@@ -154,7 +154,7 @@ test("status-only paid snapshot produces an exact metadata exception without reg
 
 test("archived identities remain available and orphan clients are never invented", () => {
   const data = fixture();
-  assert.match(view(data).options.contracts.find(row => row.id === "a").label, /archived/);
+  assert.match(view(data).options.contracts.find(row => row.id === "a").label, /\(closed\)/, "An archived contract is shown as closed");
   assert.equal(view(data, { clientId: "ca" }).metrics.receipts.summary.usd.value, 90);
   data.contracts[0].clientId = "cb";
   assert.equal(view(data, { clientId: "cb" }).metrics.receipts.summary.usd.value, 90, "Explicit current mapping");
