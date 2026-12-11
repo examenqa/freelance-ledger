@@ -2564,14 +2564,6 @@ async function reopenContract(contractId) {
   }
 }
 
-function removeContractChildren(contractIds) {
-  data.employeeRates = data.employeeRates.filter((item) => !contractIds.includes(item.contractId));
-  data.timeEntries = data.timeEntries.filter((item) => !contractIds.includes(item.contractId));
-  data.incomingPayments = data.incomingPayments.filter((item) => !contractIds.includes(item.contractId));
-  data.payouts = data.payouts.filter((item) => !contractIds.includes(item.contractId));
-  data.expenses = data.expenses.filter((item) => !contractIds.includes(item.contractId));
-}
-
 function deleteButton(collectionName, itemId, label) {
   return `<button class="danger-button" data-delete="${collectionName}" data-id="${itemId}" data-label="${label}">Delete</button>`;
 }
