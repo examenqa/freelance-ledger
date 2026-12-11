@@ -784,3 +784,33 @@ test("deleting a contract with history offers to close it instead", async () => 
   assert.equal(h.writes[0].contracts[0].archived, true);
   assert.deepEqual(h.writes[0].timeEntries, initial.timeEntries);
 });
+
+test("Weekly Work picks the only active person automatically", () => {
+  const h = harness();
+  const form = h.get("#time-form");
+  form.elements.employeeId.value = "";
+  h.call("applyDefaultWorkEmployee");
+  assert.equal(form.elements.employeeId.value, "employee");
+  assert.equal(h.writes.length, 0);
+});
+
+test("with several people, Weekly Work picks whoever last logged hours on an open contract", () => {
+  const initial = fixture();
+  initial.contracts.push({ ...initial.contracts[0], id: "closed", archived: true });
+  initial.employees.push({ id: "intern", name: "Synthetic intern" }, { id: "former", name: "Synthetic former", archived: true });
+  initial.timeEntries = [
+    { id: "a", employeeId: "employee", contractId: "contract", weekStart: "2026-11-02", weekEnd: "2026-11-08", hours: 6, noPayout: true },
+    { id: "b", employeeId: "intern", contractId: "closed", weekStart: "2026-11-09", weekEnd: "2026-11-15", hours: 4, noPayout: true },
+    { id: "c", employeeId: "former", contractId: "contract", weekStart: "2026-11-16", weekEnd: "2026-11-22", hours: 4, noPayout: true },
+  ];
+  const h = harness(initial);
+  assert.equal(h.call("defaultWorkEmployeeId"), "employee");
+  const form = h.get("#time-form");
+  form.elements.employeeId.value = "intern";
+  h.call("applyDefaultWorkEmployee");
+  assert.equal(form.elements.employeeId.value, "intern", "An explicit choice is kept");
+  form.elements.employeeId.value = "";
+  form.elements.editId.value = "a";
+  h.call("applyDefaultWorkEmployee");
+  assert.equal(form.elements.employeeId.value, "", "An open edit is left alone");
+});

@@ -803,11 +803,31 @@ function hasUnsavedWorkDraft() {
   return Boolean(values.hours || values.notes.trim());
 }
 
+// The person Weekly Work starts with: the only active employee, otherwise the active
+// employee who most recently logged hours on an open contract.
+function defaultWorkEmployeeId() {
+  const active = (data.employees || []).filter((employee) => isActiveSetupItem("employees", employee));
+  if (active.length === 1) return active[0].id;
+  const activeIds = new Set(active.map((employee) => employee.id));
+  const latest = (data.timeEntries || [])
+    .filter((entry) => activeIds.has(entry.employeeId) && entry.contractId && isActiveSetupItem("contracts", entry.contractId))
+    .sort((a, b) => String(b.weekEnd || "").localeCompare(String(a.weekEnd || "")))[0];
+  return latest ? latest.employeeId : "";
+}
+
+// Fills Employee in Weekly Work when it is empty, so a solo user never has to pick themselves.
+function applyDefaultWorkEmployee() {
+  const form = document.querySelector("#time-form");
+  if (!form || form.elements.employeeId.value || form.elements.editId?.value) return;
+  const employeeId = defaultWorkEmployeeId();
+  if (!employeeId) return;
+  form.elements.employeeId.value = employeeId;
+  fillSelects();
+}
+
 function resumeEmployeeId() {
   const selected = document.querySelector("#time-form")?.elements.employeeId.value || "";
-  if (selected) return selected;
-  const active = (data.employees || []).filter((employee) => isActiveSetupItem("employees", employee));
-  return active.length === 1 ? active[0].id : "";
+  return selected || defaultWorkEmployeeId();
 }
 
 function continueFromResumePoint(employeeId, contractId, weekStart, weekEnd) {
@@ -3027,6 +3047,7 @@ function renderAnalytics() {
 function render() {
   fillSelects();
   restoreWorkContext();
+  applyDefaultWorkEmployee();
   renderWeeklyProgress();
   try {
     renderIncomingQueue();
@@ -3066,6 +3087,7 @@ function reset(form) {
     form.elements.weekStart.value = retainedWorkContext.weekStart;
     form.elements.weekEnd.value = retainedWorkContext.weekEnd;
     ["hours", "notes", "editId"].forEach((field) => { form.elements[field].value = ""; });
+    applyDefaultWorkEmployee();
     clearTimeValidation();
     persistWorkContext();
     renderWeeklyProgress();
