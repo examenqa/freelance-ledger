@@ -1,81 +1,53 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const progress = require("../src/shared/weekly-progress");
-const { createDefaultData, validateData } = require("../src/shared/data-schema");
+const { createDefaultData } = require("../src/shared/data-schema");
 
-const scope = progress.scopeForDate("employee", "contract", "2026-11-04");
-const work = { id: "work", employeeId: "employee", contractId: "contract", weekStart: "2026-11-02", weekEnd: "2026-11-08", hours: 6, rateUsd: 11, totalUsd: 66 };
-const fixture = () => ({ ...createDefaultData(), timeEntries: [structuredClone(work)] });
+const entry = (id, contractId, weekStart, weekEnd, hours) => ({ id, employeeId: "employee", contractId, weekStart, weekEnd, hours, rateUsd: 11, totalUsd: hours * 11 });
+const fixture = () => ({
+  ...createDefaultData(),
+  timeEntries: [
+    entry("a1", "contract-a", "2026-10-12", "2026-10-18", 15),
+    entry("a2", "contract-a", "2026-10-26", "2026-11-01", 7),
+    entry("a0", "contract-a", "2026-10-19", "2026-10-25", 12.5),
+    entry("b1", "contract-b", "2026-09-28", "2026-10-04", 9),
+    { ...entry("other", "contract-a", "2026-11-30", "2026-12-06", 4), employeeId: "someone-else" },
+    { ...entry("bad", "contract-a", "2026-13-01", "2026-13-07", 4) },
+  ],
+});
 
-test("canonical progress weeks use Monday/Sunday through month/year and leap-day boundaries", () => {
+test("calendar weeks run Monday to Sunday across month, year and leap-day boundaries", () => {
   assert.deepEqual(progress.weekForDate("2027-01-01"), { weekStart: "2026-12-28", weekEnd: "2027-01-03" });
   assert.deepEqual(progress.weekForDate("2024-02-29"), { weekStart: "2024-02-26", weekEnd: "2024-03-03" });
-  assert.deepEqual(progress.scopeFromKey(progress.key(scope)), scope);
-  assert.equal(progress.scopeFromKey("employee|contract|2026-11-03|2026-11-09"), null);
   assert.throws(() => progress.weekForDate("2026-02-30"), /valid work date/);
 });
 
-test("recorded work stays completion-unconfirmed until an explicit metadata action", () => {
+test("the last entry is the latest recorded week per employee and contract, not the last one typed", () => {
   const data = fixture();
-  assert.equal(progress.stateForWeek(data, scope).status, "recorded");
-  data.weeklyProgress = progress.markWeek(data, scope, "complete");
-  assert.equal(progress.stateForWeek(data, scope).status, "complete");
-  data.weeklyProgress = progress.markWeek(data, scope, "clear");
-  assert.equal(progress.stateForWeek(data, scope).status, "recorded");
-  assert.deepEqual(data.timeEntries, [work]);
+  assert.equal(progress.lastEntry(data, "employee", "contract-a").id, "a2");
+  assert.equal(progress.lastEntry(data, "employee", "contract-b").id, "b1");
+  assert.equal(progress.lastEntry(data, "employee", "contract-c"), null);
 });
 
-test("No work is metadata only and cannot contradict any overlapping financial entry", () => {
-  const data = fixture();
-  const before = structuredClone(data);
-  const emptyWeek = progress.scopeForDate("employee", "contract", "2026-11-09");
-  const metadata = progress.markWeek(data, emptyWeek, "no-work");
-  assert.deepEqual(data, before, "Pure marker helper must not mutate its input");
-  const stored = { ...data, weeklyProgress: metadata };
-  assert.equal(progress.stateForWeek(stored, emptyWeek).status, "no-work");
-  assert.equal(stored.timeEntries.length, 1);
-  assert.equal(stored.payouts.length, 0);
-  assert.throws(() => progress.markWeek(data, scope, "no-work"), /overlapping work/);
-  assert.throws(() => progress.markWeek(data, emptyWeek, "complete"), /Record work/);
-  const persisted = validateData(JSON.parse(JSON.stringify(stored)));
-  assert.equal(persisted.valid, true);
-  assert.deepEqual(persisted.data.timeEntries, before.timeEntries);
-  assert.deepEqual(persisted.data.weeklyProgress, metadata);
+test("the next period starts the day after the last entry and ends that Sunday", () => {
+  assert.deepEqual(progress.nextPeriodAfter(entry("x", "c", "2026-10-26", "2026-11-01", 1)), { weekStart: "2026-11-02", weekEnd: "2026-11-08" });
+  assert.deepEqual(progress.nextPeriodAfter(entry("x", "c", "2026-10-26", "2026-10-29", 1)), { weekStart: "2026-10-30", weekEnd: "2026-11-01" });
+  assert.equal(progress.nextPeriodAfter({ weekStart: "", weekEnd: "" }), null);
 });
 
-test("twelve-week history shows gaps and partial records independently per employee/contract", () => {
+test("weeks to catch up counts the unlogged weeks up to and including the current week", () => {
   const data = fixture();
-  data.timeEntries.push({ ...work, id: "earlier", weekStart: "2026-09-07", weekEnd: "2026-09-13", hours: 2 });
-  data.timeEntries.push({ ...work, id: "other-person", employeeId: "another" });
-  const rows = progress.history(data, progress.scopeForDate("employee", "contract", "2026-11-09"));
-  assert.equal(rows.length, 12);
-  assert.equal(rows[0].status, "no-entry");
-  assert.equal(rows[1].status, "recorded");
-  assert.equal(rows[2].status, "no-entry", "Latest recorded work must not imply an earlier week complete");
-  assert.equal(rows[1].entryCount, 1);
-  assert.deepEqual(progress.recordedBounds(data, "employee", "contract"), { count: 2, first: "2026-09-07", latest: "2026-11-02" });
-  assert.equal(progress.history(data, progress.scopeForDate("employee", "other-contract", "2026-11-09"))[1].status, "no-entry");
+  assert.equal(progress.resumePoint(data, "employee", "contract-a", "2026-11-04").weeksToCatchUp, 1);
+  assert.equal(progress.resumePoint(data, "employee", "contract-a", "2026-12-11").weeksToCatchUp, 6);
+  assert.equal(progress.resumePoint(data, "employee", "contract-a", "2026-10-30").weeksToCatchUp, 0);
+  const none = progress.resumePoint(data, "employee", "contract-c", "2026-12-11");
+  assert.equal(none.lastEntry, null);
+  assert.equal(none.next, null);
 });
 
-test("new/financially changed work invalidates affected markers while notes-only edits preserve them", () => {
+test("reading the resume point never changes the data", () => {
   const data = fixture();
-  const nextWeek = progress.scopeForDate("employee", "contract", "2026-11-09");
-  const unrelated = progress.scopeForDate("another", "contract", "2026-11-09");
-  data.weeklyProgress = { [progress.key(scope)]: { ...scope, status: "complete" }, [progress.key(nextWeek)]: { ...nextWeek, status: "no-work" }, [progress.key(unrelated)]: { ...unrelated, status: "no-work" } };
-  const moved = { ...work, weekStart: "2026-11-09", weekEnd: "2026-11-15" };
-  const invalidated = progress.invalidateForWorkChange(data, work, moved);
-  assert.deepEqual(Object.keys(invalidated), [progress.key(unrelated)]);
-  assert.deepEqual(progress.invalidateForWorkChange(data, work, { ...work, notes: "changed only" }), data.weeklyProgress);
-  const newlyAdded = progress.invalidateForWorkChange(data, null, moved);
-  assert.equal(newlyAdded[progress.key(nextWeek)], undefined);
-  assert.ok(newlyAdded[progress.key(scope)]);
-  assert.ok(data.weeklyProgress[progress.key(nextWeek)], "Invalidation must not mutate input metadata");
-});
-
-test("stale imported markers do not imply complete work or No work against records", () => {
-  const data = fixture();
-  const emptyWeek = progress.scopeForDate("employee", "contract", "2026-11-09");
-  data.weeklyProgress = { [progress.key(scope)]: { status: "no-work" }, [progress.key(emptyWeek)]: { status: "complete" } };
-  assert.equal(progress.stateForWeek(data, scope).status, "recorded");
-  assert.equal(progress.stateForWeek(data, emptyWeek).status, "no-entry");
+  const before = JSON.stringify(data);
+  progress.resumePoint(data, "employee", "contract-a", "2026-12-11");
+  assert.equal(JSON.stringify(data), before);
 });

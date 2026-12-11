@@ -25,10 +25,6 @@ let analyticsController = null;
 let analyticsDataReady = false;
 const WORK_CONTEXT_STORAGE_KEY = "payment-tracker-work-context-v1";
 let workContextRestored = false;
-let weeklyHistoryAnchor = "";
-let weeklyHistoryScope = "";
-let weeklyProgressFeedback = "";
-let weeklyProgressSaving = false;
 let workSaving = false;
 let rateSaving = false;
 const selectedIncomingRows = new Set();
@@ -201,7 +197,9 @@ function clearTimeValidation() {
     field?.setCustomValidity("");
     field?.removeAttribute("aria-invalid");
   });
-  document.querySelector("#time-validation-message")?.replaceChildren();
+  const message = document.querySelector("#time-validation-message");
+  message?.replaceChildren();
+  message?.classList.remove("success", "notice");
 }
 
 function showTimeValidation(validation) {
@@ -332,8 +330,13 @@ function editItem(collectionName, itemId) {
     form.elements.hours.value = item.hours;
     form.elements.notes.value = item.notes || "";
     form.elements.editId.value = item.id;
-    weeklyHistoryAnchor = item.weekStart;
     activateTab("weekly-work");
+    const currentRate = !hasSavedPayFields(item) ? activeEmployeeRate(item.employeeId, item.contractId || "") : null;
+    const message = document.querySelector("#time-validation-message");
+    if (currentRate && message) {
+      message.textContent = `This older entry has no saved pay rate. Saving it will store the current rate for ${contractName(item.contractId)}.`;
+      message.classList.add("notice");
+    }
     return;
   }
 
@@ -640,24 +643,6 @@ function activeEmployeeRate(employeeId, selectedContractId) {
   return available.find((rate) => (rate.contractId || "") === contractId) || (contractId ? available.find((rate) => !rate.contractId) : null) || null;
 }
 
-function paidPayoutsAffectedByWorkChange(previous, next, sourceData = data) {
-  const payouts = new Map((sourceData.payouts || []).map((payout) => [payout.id, payout]));
-  Object.entries(sourceData.payoutPaymentStatus || {}).forEach(([id, status]) => {
-    if (status?.paid === true && !payouts.has(id)) payouts.set(id, { id, paid: true });
-  });
-  return [...payouts.values()].filter((payout) => {
-    if (payout.paid !== true && sourceData.payoutPaymentStatus?.[payout.id]?.paid !== true) return false;
-    const [keyEmployee, keyStart, keyEnd] = String(payout.id || "").split("|");
-    const employeeId = payout.employeeId || keyEmployee;
-    const weekStart = payout.weekStart || keyStart;
-    const weekEnd = payout.weekEnd || keyEnd;
-    if (!workValidation.isCalendarDate(weekStart) || !workValidation.isCalendarDate(weekEnd)) return false;
-    return [previous, next].some((entry) => entry?.employeeId === employeeId &&
-      workValidation.isCalendarDate(entry.weekStart) && workValidation.isCalendarDate(entry.weekEnd) &&
-      entry.weekStart <= weekEnd && entry.weekEnd >= weekStart);
-  });
-}
-
 function passThroughRateForContract(contractId) {
   const contract = contractById(contractId);
   if (!contract) return 0;
@@ -780,15 +765,11 @@ function restoreWorkContext() {
     form.elements.weekStart.value = stored.weekStart;
     form.elements.weekEnd.value = stored.weekEnd;
   }
-  weeklyHistoryAnchor = form.elements.weekStart.value;
   if (["overview", "analytics", "weekly-work", "incoming", "payouts", "expenses", "records", "setup"].includes(stored.tab)) activateTab(stored.tab);
 }
 
 function resetWeeklyProgressContext() {
   workContextRestored = true;
-  weeklyHistoryAnchor = "";
-  weeklyHistoryScope = "";
-  weeklyProgressFeedback = "";
   try { window.localStorage.removeItem(WORK_CONTEXT_STORAGE_KEY); } catch (_error) {}
   const form = document.querySelector("#time-form");
   if (form) {
@@ -801,8 +782,6 @@ function resetWeeklyProgressContext() {
 }
 
 function updateWorkContext() {
-  weeklyHistoryAnchor = document.querySelector("#time-form")?.elements.weekStart.value || "";
-  weeklyProgressFeedback = "";
   persistWorkContext();
   renderWeeklyProgress();
 }
@@ -816,16 +795,21 @@ function hasUnsavedWorkDraft() {
   return Boolean(values.hours || values.notes.trim());
 }
 
-function invalidateWeeklyProgressForWorkChange(previous, next) {
-  data.weeklyProgress = weeklyProgress.invalidateForWorkChange(data, previous, next);
+function resumeEmployeeId() {
+  const selected = document.querySelector("#time-form")?.elements.employeeId.value || "";
+  if (selected) return selected;
+  const active = (data.employees || []).filter((employee) => isActiveSetupItem("employees", employee));
+  return active.length === 1 ? active[0].id : "";
 }
 
-function openProgressWeek(weekStart) {
-  if (hasUnsavedWorkDraft() && !confirm("Discard unsaved hours and notes to open this week?")) return;
+function continueFromResumePoint(employeeId, contractId, weekStart, weekEnd) {
+  if (hasUnsavedWorkDraft() && !confirm("Discard the unsaved hours and notes in the form?")) return;
   const form = document.querySelector("#time-form");
-  const week = weeklyProgress.weekForDate(weekStart);
-  form.elements.weekStart.value = week.weekStart;
-  form.elements.weekEnd.value = week.weekEnd;
+  form.elements.employeeId.value = employeeId;
+  fillSelects();
+  form.elements.contractId.value = contractId;
+  form.elements.weekStart.value = weekStart;
+  form.elements.weekEnd.value = weekEnd;
   ["hours", "notes", "editId"].forEach((field) => { form.elements[field].value = ""; });
   clearTimeValidation();
   syncTimePreview();
@@ -833,51 +817,15 @@ function openProgressWeek(weekStart) {
   form.elements.hours.focus();
 }
 
-async function handleWeeklyProgressAction(event) {
+function handleWeeklyProgressAction(event) {
   const button = event.target.closest("button[data-progress-action]");
-  if (!button || weeklyProgressSaving) return;
-  const action = button.dataset.progressAction;
-  const context = currentWorkContext();
-  if (!context?.employeeId || !context.contractId) return;
-  const bounds = weeklyProgress.recordedBounds(data, context.employeeId, context.contractId);
-  if (action === "earlier" || action === "later") {
-    weeklyHistoryAnchor = weeklyProgress.shiftDate(weeklyHistoryAnchor || context.weekStart, action === "earlier" ? -84 : 84);
-    renderWeeklyProgress();
-    return;
-  }
-  if (["open", "selected", "latest", "first"].includes(action)) {
-    const date = action === "latest" ? bounds.latest : action === "first" ? bounds.first : action === "open" ? button.dataset.progressStart : context.weekStart;
-    if (date) openProgressWeek(date);
-    return;
-  }
-  if (action === "edit") {
-    if (hasUnsavedWorkDraft() && !confirm("Discard unsaved hours and notes to edit this entry?")) return;
-    editItem("timeEntries", button.dataset.progressEntry);
-    return;
-  }
-  if (!["complete", "no-work", "clear"].includes(action)) return;
-  if (hasUnsavedWorkDraft()) {
-    weeklyProgressFeedback = "Save or clear unsaved hours and notes before changing week progress.";
-    renderWeeklyProgress();
-    return;
-  }
-  const previous = data.weeklyProgress;
-  try {
-    const scope = weeklyProgress.scopeForDate(context.employeeId, context.contractId, context.weekStart);
-    if (action === "no-work" && !activeEmployeeRate(context.employeeId, context.contractId)) throw new Error("Choose an active employee, contract and assigned rate before marking a new No work week.");
-    data.weeklyProgress = weeklyProgress.markWeek(data, scope, action);
-    weeklyProgressSaving = true;
-    weeklyProgressFeedback = action === "clear" ? "Explicit progress cleared. Existing work was kept." : action === "complete" ? "Week explicitly marked complete." : "No work confirmed for this week. No financial record was created.";
-    await save();
-  } catch (error) {
-    data.weeklyProgress = previous;
-    weeklyProgressFeedback = error.message || "Week progress could not be saved.";
-  } finally {
-    weeklyProgressSaving = false;
-    renderWeeklyProgress();
-  }
+  if (!button || button.dataset.progressAction !== "continue") return;
+  const { progressEmployee, progressContract, progressStart, progressEnd } = button.dataset;
+  if (!progressEmployee || !progressContract || !workValidation.isCalendarDate(progressStart) || !workValidation.isCalendarDate(progressEnd)) return;
+  continueFromResumePoint(progressEmployee, progressContract, progressStart, progressEnd);
 }
 
+// "Where you left off": the last recorded entry for each contract and the week to log next.
 function renderWeeklyProgress() {
   const host = document.querySelector('[data-tab="weekly-work"]');
   if (!host || !weeklyProgress) return;
@@ -889,28 +837,35 @@ function renderWeeklyProgress() {
     panel.addEventListener("click", handleWeeklyProgressAction);
     host.append(panel);
   }
-  const context = currentWorkContext();
-  const title = '<h2>Week progress</h2><p>Recorded work is not automatically complete. Earlier gaps stay visible until you review them.</p>';
-  if (!context?.employeeId || !context.contractId || !workValidation.isCalendarDate(context.weekStart)) {
-    panel.innerHTML = `${title}<p class="empty">Choose an employee, contract and work date to review recorded, complete and No work weeks.</p>`;
+  const title = "<h2>Where you left off</h2>";
+  const employeeId = resumeEmployeeId();
+  if (!employeeId) {
+    panel.innerHTML = `${title}<p class="empty">Choose who you are logging hours for to see the last recorded week of each contract.</p>`;
     return;
   }
-  const scopeId = `${context.employeeId}|${context.contractId}`;
-  if (scopeId !== weeklyHistoryScope) { weeklyHistoryScope = scopeId; weeklyHistoryAnchor = context.weekStart; }
-  const scope = weeklyProgress.scopeForDate(context.employeeId, context.contractId, context.weekStart);
-  const selected = weeklyProgress.stateForWeek(data, scope);
-  const bounds = weeklyProgress.recordedBounds(data, context.employeeId, context.contractId);
-  const history = weeklyProgress.history(data, { ...scope, weekStart: weeklyHistoryAnchor || scope.weekStart });
-  const disabled = (condition) => condition || weeklyProgressSaving ? "disabled" : "";
-  const marker = data.weeklyProgress?.[weeklyProgress.key(scope)];
-  const edits = selected.entries.map((entry) => `<button type="button" class="secondary-button" data-progress-action="edit" data-progress-entry="${escapeUiText(entry.id)}">Edit ${escapeUiText(entry.weekStart)} to ${escapeUiText(entry.weekEnd)} · ${formatHours(entry.hours)} hrs</button>`).join("");
-  panel.innerHTML = `${title}
-    <div class="weekly-progress-summary"><strong>${escapeUiText(employeeName(context.employeeId))} · ${escapeUiText(contractName(context.contractId))}</strong><span>${scope.weekStart} to ${scope.weekEnd}</span><span class="pill ${selected.status === "complete" || selected.status === "no-work" ? "" : "warn"}">${selected.label}</span><span>${selected.entryCount} recorded ${selected.entryCount === 1 ? "entry" : "entries"} · ${formatHours(selected.hours)} hours</span><p>${bounds.latest ? `Latest recorded week begins ${escapeUiText(bounds.latest)}. This does not confirm earlier weeks.` : "No work entries recorded for this employee and contract."}</p></div>
-    <div class="weekly-progress-actions">${edits}<button type="button" data-progress-action="complete" ${disabled(!selected.entryCount)}>Mark week complete</button><button type="button" class="secondary-button" data-progress-action="no-work" ${disabled(Boolean(selected.entryCount) || !activeEmployeeRate(context.employeeId, context.contractId))}>Confirm No work</button><button type="button" class="secondary-button" data-progress-action="clear" ${disabled(!marker)}>Clear explicit status</button></div>
-    <p id="weekly-progress-status" class="inline-message" aria-live="polite">${escapeUiText(weeklyProgressFeedback)}</p>
-    <div class="weekly-progress-toolbar"><button type="button" class="secondary-button" data-progress-action="earlier">Earlier 12 weeks</button><button type="button" class="secondary-button" data-progress-action="later">Later 12 weeks</button><button type="button" class="secondary-button" data-progress-action="selected">Selected week</button><button type="button" class="secondary-button" data-progress-action="latest" ${disabled(!bounds.latest)}>Open latest recorded</button><button type="button" class="secondary-button" data-progress-action="first" ${disabled(!bounds.first)}>Open first recorded</button></div>
-    <p>Showing ${history[history.length - 1].weekStart} to ${history[0].weekEnd}. No entry means unrecorded; it does not mean No work.</p>
-    <div class="table-wrap weekly-progress-history"><table><thead><tr><th>Work week</th><th>Progress</th><th>Recorded</th><th>Action</th></tr></thead><tbody>${history.map((week) => `<tr><td>${week.weekStart} to ${week.weekEnd}</td><td>${week.label}</td><td>${week.entryCount} ${week.entryCount === 1 ? "entry" : "entries"} · ${formatHours(week.hours)} hrs</td><td><button type="button" class="secondary-button" data-progress-action="open" data-progress-start="${week.weekStart}">Open week</button></td></tr>`).join("")}</tbody></table></div>`;
+  const contracts = employeeContractOptions(employeeId);
+  if (!contracts.length) {
+    panel.innerHTML = `${title}<p class="empty">${escapeUiText(employeeName(employeeId))} has no active contract with a pay rate. Add one in Setup &gt; Employee Rate.</p>`;
+    return;
+  }
+  const selectedContract = document.querySelector("#time-form")?.elements.contractId.value || "";
+  const today = dateInput(new Date());
+  const thisWeek = currentWeek();
+  const rows = contracts.map(([contractId, label]) => {
+    const point = weeklyProgress.resumePoint(data, employeeId, contractId, today);
+    const next = point.next || thisWeek;
+    const last = point.lastEntry
+      ? `${escapeUiText(point.lastEntry.weekStart)} to ${escapeUiText(point.lastEntry.weekEnd)}<br><small>${formatHours(Number(point.lastEntry.hours) || 0)} hrs</small>`
+      : "No entries yet";
+    const behind = !point.lastEntry ? "" : point.weeksToCatchUp > 1
+      ? `<br><small class="resume-behind">${point.weeksToCatchUp} weeks to catch up</small>`
+      : point.weeksToCatchUp === 0 ? "<br><small>Up to date</small>" : "";
+    const button = `<button type="button" data-progress-action="continue" data-progress-employee="${escapeUiText(employeeId)}" data-progress-contract="${escapeUiText(contractId)}" data-progress-start="${next.weekStart}" data-progress-end="${next.weekEnd}">${point.lastEntry ? "Log next week" : "Log this week"}</button>`;
+    const selectedClass = contractId === selectedContract ? ' class="is-selected"' : "";
+    return `<tr${selectedClass}><td>${escapeUiText(label)}</td><td>${last}</td><td>${next.weekStart} to ${next.weekEnd}${behind}</td><td>${button}</td></tr>`;
+  }).join("");
+  panel.innerHTML = `${title}<p>Latest recorded week for each contract of ${escapeUiText(employeeName(employeeId))}.</p>
+    <div class="table-wrap weekly-progress-history"><table><thead><tr><th>Contract</th><th>Last entry</th><th>Next to log</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function recordWeeks() {
@@ -1778,17 +1733,46 @@ function estimatedIncomingExchangeRate(sourceData, row) {
   return latestReceivedIncomingExchangeRate(sourceData, row.contractId);
 }
 
+class IncompletePayoutError extends Error {
+  constructor(entries) {
+    super("Some work entries in this week have no saved pay rate.");
+    this.entries = entries;
+  }
+}
+
+function hasSavedPayFields(entry) {
+  return financialDisplay.optionalNumber(entry.rateUsd) !== null && financialDisplay.optionalNumber(entry.totalUsd) !== null;
+}
+
 function buildGeneratedPayouts(sourceData = data, periodIds = null) {
   const groups = new Map();
+  const reusedLines = new Map();
+  const missing = [];
+
+  // Older entries can lack a saved pay rate/total. Their contract's line in the already
+  // saved payout is reused as-is; only when no saved line exists is the week left alone.
+  sourceData.timeEntries.forEach((entry) => {
+    const key = `${entry.employeeId}|${entry.weekStart}|${entry.weekEnd}`;
+    if (periodIds && !periodIds.has(key)) return;
+    if (hasSavedPayFields(entry)) return;
+    const savedLine = sourceData.payouts.find((item) => item.id === key)?.contracts?.find((line) => (line.contractId || "") === (entry.contractId || ""));
+    if (savedLine && financialDisplay.optionalNumber(savedLine.totalUsd) !== null) reusedLines.set(`${key}|${entry.contractId || ""}`, savedLine);
+    else missing.push(entry);
+  });
+  if (missing.length) throw new IncompletePayoutError(missing);
 
   sourceData.timeEntries.forEach((entry) => {
     const key = `${entry.employeeId}|${entry.weekStart}|${entry.weekEnd}`;
     if (periodIds && !periodIds.has(key)) return;
+    const reused = reusedLines.get(`${key}|${entry.contractId || ""}`);
+    if (reused) {
+      const payout = groups.get(key) ?? { id: key, employeeId: entry.employeeId, weekStart: entry.weekStart, weekEnd: entry.weekEnd, payoutDate: payoutDateForWeekStart(entry.weekStart), contracts: new Map() };
+      payout.contracts.set(entry.contractId, { ...reused });
+      groups.set(key, payout);
+      return;
+    }
     const effectiveRateUsd = financialDisplay.optionalNumber(entry.rateUsd);
     const storedTotal = financialDisplay.optionalNumber(entry.totalUsd);
-    if (effectiveRateUsd === null || storedTotal === null) {
-      throw new Error("This work period contains incomplete historical financial fields. A separately approved correction is required before changing its payout.");
-    }
     const payout = groups.get(key) ?? {
       id: key,
       employeeId: entry.employeeId,
@@ -1806,7 +1790,7 @@ function buildGeneratedPayouts(sourceData = data, periodIds = null) {
       totalInr: 0,
       noAgencyCut: Boolean(entry.noAgencyCut),
     };
-    contractGroup.hours += entry.hours;
+    contractGroup.hours += Number(entry.hours) || 0;
     contractGroup.rateUsd = effectiveRateUsd;
     contractGroup.totalUsd = round(contractGroup.totalUsd + storedTotal);
     contractGroup.exchangeRate = latestIncomingExchangeRate(sourceData, entry.contractId);
@@ -1821,8 +1805,8 @@ function buildGeneratedPayouts(sourceData = data, periodIds = null) {
       const existing = sourceData.payouts.find((item) => item.id === payout.id);
       const status = sourceData.payoutPaymentStatus?.[payout.id] || existing || {};
       const contracts = [...payout.contracts.values()].sort((a, b) => contractName(a.contractId).localeCompare(contractName(b.contractId)));
-      const totalHours = contracts.reduce((sum, item) => sum + item.hours, 0);
-      const totalUsd = contracts.reduce((sum, item) => sum + item.totalUsd, 0);
+      const totalHours = contracts.reduce((sum, item) => sum + (Number(item.hours) || 0), 0);
+      const totalUsd = round(contracts.reduce((sum, item) => sum + (Number(item.totalUsd) || 0), 0));
       const totalInr = financialDisplay.sumKnown(contracts, item => item.totalInr);
       return {
         id: payout.id,
@@ -2158,17 +2142,36 @@ async function runRecordsReportAction(action) {
   }
 }
 
+// Keeps each changed week's pending payout in step with its work entries. It never blocks
+// the save: a week it cannot update is left exactly as saved and explained in a notice.
 function reconcilePayoutWorkPeriods(sourceData, entries = []) {
-  const periodIds = new Set(entries.map(entry => `${entry.employeeId}|${entry.weekStart}|${entry.weekEnd}`));
-  if (!periodIds.size) return sourceData;
+  const notices = [];
+  const periodIds = new Set(entries.filter(Boolean).map(entry => `${entry.employeeId}|${entry.weekStart}|${entry.weekEnd}`));
+  if (!periodIds.size) return notices;
   const paidIds = new Set(sourceData.payouts.filter(payout => payout.paid === true || sourceData.payoutPaymentStatus?.[payout.id]?.paid === true).map(payout => payout.id));
+  Object.entries(sourceData.payoutPaymentStatus || {}).forEach(([payoutId, status]) => { if (status?.paid === true) paidIds.add(payoutId); });
+  const describe = (periodId) => {
+    const [employeeId, weekStart, weekEnd] = periodId.split("|");
+    return `${employeeName(employeeId)}'s payout for ${weekStart} to ${weekEnd}`;
+  };
   for (const periodId of periodIds) {
-    if (paidIds.has(periodId)) throw new Error("Paid work periods cannot be changed. A separately approved financial correction is required.");
+    if (paidIds.has(periodId)) {
+      notices.push(`${describe(periodId)} is already marked paid, so the paid amount was left unchanged.`);
+      continue;
+    }
+    let generated;
+    try {
+      generated = buildGeneratedPayouts(sourceData, new Set([periodId]));
+    } catch (error) {
+      if (!(error instanceof IncompletePayoutError)) throw error;
+      const list = error.entries.map(entry => `${contractName(entry.contractId)} (${formatHours(Number(entry.hours) || 0)} hrs)`).join(", ");
+      notices.push(`${describe(periodId)} was not recalculated because these older entries in that week have no saved pay rate: ${list}. The previous payout was kept. To fix it, edit each of those entries in Records and click Save Time; this stores the contract's current pay rate.`);
+      continue;
+    }
+    sourceData.payouts = [...sourceData.payouts.filter(payout => payout.id !== periodId), ...generated];
   }
-  const generated = buildGeneratedPayouts(sourceData, periodIds);
-  sourceData.payouts = [...sourceData.payouts.filter(payout => !periodIds.has(payout.id)), ...generated]
-    .sort((a, b) => `${b.weekStart}${b.employeeId}`.localeCompare(`${a.weekStart}${a.employeeId}`));
-  return sourceData;
+  sourceData.payouts.sort((a, b) => `${b.weekStart}${b.employeeId}`.localeCompare(`${a.weekStart}${a.employeeId}`));
+  return notices;
 }
 
 function refreshPendingPayoutFx(sourceData, contractIds = []) {
@@ -2191,10 +2194,11 @@ function refreshPendingPayoutFx(sourceData, contractIds = []) {
 async function save(nextData = data, options = {}) {
   const { payoutWorkPeriods = [], payoutFxContracts = [], ...storageOptions } = options;
   const candidate = structuredClone(nextData);
-  reconcilePayoutWorkPeriods(candidate, payoutWorkPeriods);
+  const notices = reconcilePayoutWorkPeriods(candidate, payoutWorkPeriods);
   refreshPendingPayoutFx(candidate, payoutFxContracts);
   data = await window.tracker.saveData(candidate, storageOptions);
   render();
+  return { notices };
 }
 
 function historicalSelectChoice(select, selected) {
@@ -2403,10 +2407,6 @@ async function removeItem(collectionName, itemId, label) {
   const lifecycle = window.PaymentTrackerSetupLifecycle;
   const item = data[collectionName]?.find(row => row.id === itemId);
   if (!item) return;
-  if (collectionName === "timeEntries" && paidPayoutsAffectedByWorkChange(item, null).length) {
-    alert("Paid work periods require a separately approved correction; notes-only edits remain allowed.");
-    return;
-  }
   if (!lifecycle) {
     alert("Setup safety checks could not load. Restart the app before deleting records.");
     return;
@@ -2428,9 +2428,9 @@ async function removeItem(collectionName, itemId, label) {
   if (!confirm(`Delete ${label}? ${detail}A backup is created before saving. This cannot be undone in this screen.`)) return;
   const nextData = structuredClone(data);
   nextData[collectionName] = nextData[collectionName].filter(row => row.id !== itemId);
-  if (collectionName === "timeEntries") nextData.weeklyProgress = weeklyProgress.invalidateForWorkChange(nextData, item, null);
   try {
-    await save(nextData, { backupReason: "destructive", payoutWorkPeriods: collectionName === "timeEntries" ? [item] : [] });
+    const result = await save(nextData, { backupReason: "destructive", payoutWorkPeriods: collectionName === "timeEntries" ? [item] : [] });
+    if (result?.notices?.length) alert(`The work entry was deleted.\n\n${result.notices.join("\n\n")}`);
   } catch (error) {
     alert(`Delete failed. ${error.message || "Please try again."}`);
   }
@@ -2885,7 +2885,6 @@ function reset(form) {
     form.elements.weekEnd.value = retainedWorkContext.weekEnd;
     ["hours", "notes", "editId"].forEach((field) => { form.elements[field].value = ""; });
     clearTimeValidation();
-    weeklyHistoryAnchor = retainedWorkContext.weekStart;
     persistWorkContext();
     renderWeeklyProgress();
   }
@@ -3459,17 +3458,19 @@ function bindForms() {
     }
     const contractId = values.contractId === "__agency__" ? "" : values.contractId;
     const existingEntry = editId ? byId(data.timeEntries, editId) : null;
-    const unchangedFinancialEdit = validation.unchangedFinancialEdit;
-    if (!unchangedFinancialEdit && paidPayoutsAffectedByWorkChange(existingEntry, { ...values, contractId }).length) {
-      const message = document.querySelector("#time-validation-message");
-      if (message) message.textContent = "This employee's work period has a paid payout. Financial changes require a separately approved correction. You can still edit notes without changing the employee, contract, dates or hours.";
-      return;
-    }
+    // Re-saving an older entry that has no saved pay rate stores the current rate, when one exists.
+    const fillsMissingRate = Boolean(validation.unchangedFinancialEdit && existingEntry && !hasSavedPayFields(existingEntry) && activeEmployeeRate(values.employeeId, contractId));
+    const unchangedFinancialEdit = validation.unchangedFinancialEdit && !fillsMissingRate;
     const rate = unchangedFinancialEdit ? null : activeEmployeeRate(values.employeeId, contractId);
     if (!unchangedFinancialEdit && !rate) {
       const message = document.querySelector("#time-validation-message");
-      if (message) message.textContent = "Choose an active employee, contract and assigned rate before saving new or changed work.";
-      form.elements.contractId.focus();
+      const who = values.employeeId ? employeeName(values.employeeId) : "";
+      if (message) message.textContent = !values.employeeId
+        ? "Hours were not saved: choose who did the work in Employee."
+        : !values.contractId
+          ? "Hours were not saved: choose a contract."
+          : `Hours were not saved: ${who} has no active pay rate for ${values.contractId === "__agency__" ? "Agency Payroll" : contractName(contractId)}. Add one in Setup > Employee Rate, then click Save Time again. Your entered values are still in the form.`;
+      form.elements[values.employeeId ? "contractId" : "employeeId"].focus();
       return;
     }
     const hours = toNumber(values.hours);
@@ -3503,13 +3504,17 @@ function bindForms() {
       data.timeEntries = existingEntry
         ? data.timeEntries.map((entry) => entry.id === editId ? { ...entry, ...nextEntry } : entry)
         : [...data.timeEntries, nextEntry];
-      if (!unchangedFinancialEdit) invalidateWeeklyProgressForWorkChange(existingEntry, nextEntry);
-      await save(data, { payoutWorkPeriods: unchangedFinancialEdit ? [] : [existingEntry, nextEntry].filter(Boolean) });
+      const result = await save(data, { payoutWorkPeriods: unchangedFinancialEdit ? [] : [existingEntry, nextEntry].filter(Boolean) });
       reset(form);
+      const message = document.querySelector("#time-validation-message");
+      if (message) {
+        message.textContent = `Saved ${formatHours(hours)} hrs for ${values.weekStart} to ${values.weekEnd}.${result?.notices?.length ? ` Note: ${result.notices.join(" ")}` : ""}`;
+        message.classList.add(result?.notices?.length ? "notice" : "success");
+      }
     } catch (error) {
       data = previousData;
       const message = document.querySelector("#time-validation-message");
-      if (message) message.textContent = `Work was not saved. ${error.message || "Please retry."} Your entered values are still available to retry.`;
+      if (message) message.textContent = `Hours were not saved because the data file could not be written: ${error.message || "unknown error"}. Your entered values are still in the form; check that the data file chosen in Setup is available and click Save Time again.`;
     } finally {
       workSaving = false;
       if (saveButton) saveButton.disabled = false;

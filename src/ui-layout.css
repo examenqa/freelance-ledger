@@ -110,7 +110,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .incoming-bulk-form button { flex: 0 0 auto; width: auto; min-height: 36px; }
 .incoming-bulk-summary .pill { justify-self: start; }
 
-/* Entry context and explicitly marked weekly progress remain beside each other. */
+/* Hours form and "Where you left off" sit side by side. */
 .tab-panel[data-tab="weekly-work"].active {
   display: grid; grid-template-columns: minmax(340px, .9fr) minmax(440px, 1.3fr); gap: 16px; align-items: stretch;
 }
@@ -121,14 +121,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .weekly-progress { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 18px; }
 .weekly-progress h2 { font-size: 1.2rem; margin: 0 0 8px; }
 .weekly-progress p { margin: 5px 0; color: #475569; font-size: .8rem; }
-.weekly-progress-toolbar, .weekly-progress-summary { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0; align-items: center; }
 .weekly-progress button { width: auto; padding: 7px 10px; font-size: .76rem; }
-.weekly-progress button:disabled { opacity: .45; cursor: not-allowed; }
 .weekly-progress-history { flex: 1 1 auto; max-height: none; min-height: 160px; }
 .weekly-progress-history table { min-width: 380px; }
 .weekly-progress-history th, .weekly-progress-history td { padding: 9px; }
-.weekly-progress-history td:last-child { white-space: nowrap; }
-#time-validation-message.error, #weekly-progress-status.error { color: #9f1239; }
+.weekly-progress-history td:not(:first-child) { white-space: nowrap; }
+.weekly-progress-history tr.is-selected td { background: #ecfdf5; }
+.weekly-progress-history small { color: #64748b; }
+.weekly-progress-history .resume-behind { color: #92400e; }
+#time-validation-message.success { color: #166534; }
+#time-validation-message.notice { color: #92400e; }
 .archive-badge { display: inline-block; padding: 2px 6px; border-radius: 5px; background: #f1f5f9; color: #475569; font-size: .7rem; margin-left: 6px; }
 @media (max-width: 1180px) {
   .report-summary { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }

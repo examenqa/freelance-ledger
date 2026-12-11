@@ -20,7 +20,7 @@
   function validateWorkEntry(values, entries = [], { editId = "" } = {}) {
     const errors = [];
     const hours = Number(values.hours);
-    if (!Number.isFinite(hours) || hours <= 0) errors.push({ field: "hours", message: "Enter hours greater than 0. Use No work to record a week without financial work." });
+    if (!Number.isFinite(hours) || hours <= 0) errors.push({ field: "hours", message: "Enter hours greater than 0." });
     if (!isCalendarDate(values.weekStart)) errors.push({ field: "weekStart", message: "Enter a valid work week start date." });
     if (!isCalendarDate(values.weekEnd)) errors.push({ field: "weekEnd", message: "Enter a valid work week end date." });
     if (errors.length) return { valid: false, errors, overlaps: [] };

@@ -67,11 +67,41 @@ test("failed persistence leaves current payout snapshots untouched", async () =>
   assert.deepEqual(h.data().payouts, input.payouts);
 });
 
-test("explicit work reconciliation cannot change paid or incomplete historical periods", async () => {
+test("work saves never fail on payouts: paid weeks are kept and explained", async () => {
   const input = fixture();
-  input.payouts.push({ id: "employee|2026-11-02|2026-11-08", paid: true });
-  await assert.rejects(harness(input).call("save(data, { payoutWorkPeriods: [data.timeEntries[0]] })"), /Paid work periods/);
-  input.payouts.pop();
+  input.payouts.push({ id: "employee|2026-11-02|2026-11-08", employeeId: "employee", weekStart: "2026-11-02", weekEnd: "2026-11-08", paid: true, totalUsd: 10 });
+  const h = harness(input);
+  const result = await h.call("save(data, { payoutWorkPeriods: [data.timeEntries[0]] })");
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual(h.data().payouts.find(p => p.id === "employee|2026-11-02|2026-11-08"), input.payouts[1]);
+  assert.match(result.notices[0], /Synthetic person's payout for 2026-11-02 to 2026-11-08 is already marked paid/);
+});
+
+test("older entries without a saved pay rate reuse that contract's saved payout line", async () => {
+  // Reproduces the reported case: other contracts in the same week have saved payout
+  // amounts but their work entries lack a pay rate. A new entry must still save.
+  const input = fixture();
+  input.contracts.push({ id: "other", sourceId: "source", name: "Other synthetic contract" });
+  input.timeEntries.push({ id: "legacy", employeeId: "employee", contractId: "other", weekStart: "2026-11-02", weekEnd: "2026-11-08", hours: 4 });
+  const savedLine = { contractId: "other", hours: 4, rateUsd: 12, totalUsd: 48, exchangeRate: 80, totalInr: 3840 };
+  input.payouts.push({ id: "employee|2026-11-02|2026-11-08", employeeId: "employee", weekStart: "2026-11-02", weekEnd: "2026-11-08", paid: false, totalUsd: 48, contracts: [savedLine] });
+  const h = harness(input);
+  const result = await h.call("save(data, { payoutWorkPeriods: [data.timeEntries[0]] })");
+  assert.equal(result.notices.length, 0);
+  const payout = h.data().payouts.find(p => p.id === "employee|2026-11-02|2026-11-08");
+  assert.equal(payout.totalUsd, 103);
+  assert.deepEqual(payout.contracts.find(line => line.contractId === "other"), savedLine);
+  assert.equal(payout.contracts.find(line => line.contractId === "contract").totalUsd, 55);
+  assert.deepEqual(h.data().timeEntries[1], input.timeEntries[1], "The older entry itself is not rewritten");
+});
+
+test("older entries without a rate or saved line keep the old payout and name the fix", async () => {
+  const input = fixture();
   delete input.timeEntries[0].rateUsd;
-  await assert.rejects(harness(input).call("save(data, { payoutWorkPeriods: [data.timeEntries[0]] })"), /incomplete historical financial/);
+  const h = harness(input);
+  const result = await h.call("save(data, { payoutWorkPeriods: [data.timeEntries[0]] })");
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual(h.data().payouts, input.payouts);
+  assert.match(result.notices[0], /no saved pay rate: .*Synthetic contract \(5 hrs\)/);
+  assert.match(result.notices[0], /edit each of those entries in Records and click Save Time/);
 });
