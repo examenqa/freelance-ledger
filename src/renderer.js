@@ -331,7 +331,7 @@ function editItem(collectionName, itemId) {
     form.elements.notes.value = item.notes || "";
     form.elements.editId.value = item.id;
     activateTab("weekly-work");
-    const currentRate = !hasSavedPayFields(item) ? activeEmployeeRate(item.employeeId, item.contractId || "") : null;
+    const currentRate = item.noPayout !== true && !hasSavedPayFields(item) ? activeEmployeeRate(item.employeeId, item.contractId || "") : null;
     const message = document.querySelector("#time-validation-message");
     if (currentRate && message) {
       message.textContent = `This older entry has no saved pay rate. Saving it will store the current rate for ${contractName(item.contractId)}.`;
@@ -694,13 +694,13 @@ function syncTimePreview() {
   const rate = employeeRate(employeeId, contractId);
   const contract = contractById(contractId);
 
-  if (!employeeId || !contractId || !hours || !rate) {
+  if (!employeeId || !contractId || !hours || (!rate && !contract)) {
     preview.innerHTML = "";
     preview.classList.add("hidden");
     return;
   }
 
-  const billedRateUsd = contract ? toNumber(contract.priceUsd, rate.rateUsd) : rate.rateUsd;
+  const billedRateUsd = contract ? toNumber(contract.priceUsd, rate?.rateUsd || 0) : rate.rateUsd;
   const billedAmount = round(hours * billedRateUsd);
   const serviceFee = serviceChargeFor(contractId, billedAmount, "");
   const whtPercent = defaultWhtPercentForContract(contractId);
@@ -716,13 +716,11 @@ function syncTimePreview() {
   preview.classList.remove("hidden");
 }
 
+// Every active contract can take hours; an employee pay rate is optional and only
+// matters for employee payouts.
 function employeeContractOptions(employeeId) {
   if (!isActiveSetupItem("employees", employeeId)) return [];
-  const linkedContractIds = data.employeeRates
-    .filter((rate) => rate.employeeId === employeeId && rate.contractId && isActiveSetupItem("employeeRates", rate))
-    .map((rate) => rate.contractId);
-  const linkedContracts = data.contracts.filter((contract) => linkedContractIds.includes(contract.id) && isActiveSetupItem("contracts", contract));
-  const options = linkedContracts.map((contract) => [contract.id, contractName(contract.id)]);
+  const options = data.contracts.filter((contract) => isActiveSetupItem("contracts", contract)).map((contract) => [contract.id, contractName(contract.id)]);
   if (activeEmployeeRate(employeeId, "")) options.push(["__agency__", "Agency Payroll"]);
   return options;
 }
@@ -845,7 +843,7 @@ function renderWeeklyProgress() {
   }
   const contracts = employeeContractOptions(employeeId);
   if (!contracts.length) {
-    panel.innerHTML = `${title}<p class="empty">${escapeUiText(employeeName(employeeId))} has no active contract with a pay rate. Add one in Setup &gt; Employee Rate.</p>`;
+    panel.innerHTML = `${title}<p class="empty">No active contracts yet. Add one in Setup &gt; Contracts.</p>`;
     return;
   }
   const selectedContract = document.querySelector("#time-form")?.elements.contractId.value || "";
@@ -1754,7 +1752,7 @@ function buildGeneratedPayouts(sourceData = data, periodIds = null) {
   sourceData.timeEntries.forEach((entry) => {
     const key = `${entry.employeeId}|${entry.weekStart}|${entry.weekEnd}`;
     if (periodIds && !periodIds.has(key)) return;
-    if (hasSavedPayFields(entry)) return;
+    if (entry.noPayout === true || hasSavedPayFields(entry)) return;
     const savedLine = sourceData.payouts.find((item) => item.id === key)?.contracts?.find((line) => (line.contractId || "") === (entry.contractId || ""));
     if (savedLine && financialDisplay.optionalNumber(savedLine.totalUsd) !== null) reusedLines.set(`${key}|${entry.contractId || ""}`, savedLine);
     else missing.push(entry);
@@ -1764,6 +1762,7 @@ function buildGeneratedPayouts(sourceData = data, periodIds = null) {
   sourceData.timeEntries.forEach((entry) => {
     const key = `${entry.employeeId}|${entry.weekStart}|${entry.weekEnd}`;
     if (periodIds && !periodIds.has(key)) return;
+    if (entry.noPayout === true) return;
     const reused = reusedLines.get(`${key}|${entry.contractId || ""}`);
     if (reused) {
       const payout = groups.get(key) ?? { id: key, employeeId: entry.employeeId, weekStart: entry.weekStart, weekEnd: entry.weekEnd, payoutDate: payoutDateForWeekStart(entry.weekStart), contracts: new Map() };
@@ -2980,6 +2979,11 @@ function reset(form) {
 function setDefaultWeek() {
   const form = document.querySelector("#time-form");
   if (!form) return;
+  const activeEmployees = (data.employees || []).filter((employee) => isActiveSetupItem("employees", employee));
+  if (!form.elements.employeeId.value && activeEmployees.length === 1) {
+    form.elements.employeeId.value = activeEmployees[0].id;
+    fillSelects();
+  }
   const week = currentWeek();
   form.elements.weekStart.value = week.weekStart;
   form.elements.weekEnd.value = week.weekEnd;
@@ -3534,22 +3538,25 @@ function bindForms() {
     const contractId = values.contractId === "__agency__" ? "" : values.contractId;
     const existingEntry = editId ? byId(data.timeEntries, editId) : null;
     // Re-saving an older entry that has no saved pay rate stores the current rate, when one exists.
-    const fillsMissingRate = Boolean(validation.unchangedFinancialEdit && existingEntry && !hasSavedPayFields(existingEntry) && activeEmployeeRate(values.employeeId, contractId));
+    const fillsMissingRate = Boolean(validation.unchangedFinancialEdit && existingEntry && existingEntry.noPayout !== true && !hasSavedPayFields(existingEntry) && activeEmployeeRate(values.employeeId, contractId));
     const unchangedFinancialEdit = validation.unchangedFinancialEdit && !fillsMissingRate;
-    const rate = unchangedFinancialEdit ? null : activeEmployeeRate(values.employeeId, contractId);
-    if (!unchangedFinancialEdit && !rate) {
+    if (!values.employeeId || !values.contractId) {
       const message = document.querySelector("#time-validation-message");
-      const who = values.employeeId ? employeeName(values.employeeId) : "";
-      if (message) message.textContent = !values.employeeId
-        ? "Hours were not saved: choose who did the work in Employee."
-        : !values.contractId
-          ? "Hours were not saved: choose a contract."
-          : `Hours were not saved: ${who} has no active pay rate for ${values.contractId === "__agency__" ? "Agency Payroll" : contractName(contractId)}. Add one in Setup > Employee Rate, then click Save Time again. Your entered values are still in the form.`;
+      if (message) message.textContent = !values.employeeId ? "Hours were not saved: choose who did the work in Employee." : "Hours were not saved: choose a contract.";
       form.elements[values.employeeId ? "contractId" : "employeeId"].focus();
       return;
     }
+    if (!unchangedFinancialEdit && (!isActiveSetupItem("employees", values.employeeId) || (contractId && !isActiveSetupItem("contracts", contractId)))) {
+      const message = document.querySelector("#time-validation-message");
+      const archived = !isActiveSetupItem("employees", values.employeeId) ? employeeName(values.employeeId) : contractName(contractId);
+      if (message) message.textContent = `Hours were not saved: ${archived} is archived (or its source or client is). Restore it in Setup, or choose another, then click Save Time again.`;
+      return;
+    }
+    // A pay rate is optional. Without one the hours are saved for income and reports only
+    // and create no employee payout.
+    const rate = unchangedFinancialEdit ? null : activeEmployeeRate(values.employeeId, contractId);
     const hours = toNumber(values.hours);
-    const effectiveRateUsd = unchangedFinancialEdit ? null : effectiveRateForEntry({
+    const effectiveRateUsd = unchangedFinancialEdit || !rate ? null : effectiveRateForEntry({
       employeeId: values.employeeId,
       contractId,
       weekStart: values.weekStart,
@@ -3564,11 +3571,12 @@ function bindForms() {
       weekStart: values.weekStart,
       weekEnd: values.weekEnd,
       hours,
-      ...(!unchangedFinancialEdit ? {
+      ...(!unchangedFinancialEdit && rate ? {
         rateUsd: effectiveRateUsd,
         totalUsd: round(hours * effectiveRateUsd),
         noAgencyCut: Boolean(rate.noAgencyCut),
       } : {}),
+      ...(!unchangedFinancialEdit && !rate ? { noPayout: true } : {}),
       notes: values.notes.trim(),
     };
     const previousData = structuredClone(data);
@@ -3576,8 +3584,14 @@ function bindForms() {
     workSaving = true;
     if (saveButton) saveButton.disabled = true;
     try {
+      const merge = (entry) => {
+        const merged = { ...entry, ...nextEntry };
+        if (!unchangedFinancialEdit && rate) delete merged.noPayout;
+        if (!unchangedFinancialEdit && !rate) { delete merged.rateUsd; delete merged.totalUsd; delete merged.noAgencyCut; }
+        return merged;
+      };
       data.timeEntries = existingEntry
-        ? data.timeEntries.map((entry) => entry.id === editId ? { ...entry, ...nextEntry } : entry)
+        ? data.timeEntries.map((entry) => entry.id === editId ? merge(entry) : entry)
         : [...data.timeEntries, nextEntry];
       const result = await save(data, { payoutWorkPeriods: unchangedFinancialEdit ? [] : [existingEntry, nextEntry].filter(Boolean) });
       reset(form);

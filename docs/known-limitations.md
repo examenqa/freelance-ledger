@@ -31,7 +31,9 @@ does not change them or rewrite historical records. See the
 
 ## Weekly Work and payouts
 
-Saving hours never fails because of payout data. After the hours are saved, the
+Saving hours needs only an employee and a contract; an employee pay rate is
+optional. Hours saved without a rate count for income and reports and create no
+employee payout. Saving hours never fails because of payout data. After the hours are saved, the
 app updates that week's pending payout when it can. A payout that is already
 marked paid is kept as recorded until you correct it in Payouts > Update Paid,
 which can update it to match the current hours or mark it not paid, with an
@@ -43,7 +45,7 @@ data file but are no longer shown or changed.
 
 ## Verification coverage
 
-The full suite passes with 176 tests using synthetic records, VM fixtures and
+The full suite passes with 177 tests using synthetic records, VM fixtures and
 temporary storage. It covers financial preservation, validation, reporting,
 exports, workflow/recovery boundaries and Analytics contributor/filter behavior.
 Required runtime assets are included. The unused captured historical aggregate

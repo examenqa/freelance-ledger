@@ -338,7 +338,7 @@ test("new work ignores archived rates and rejects archived employees or contract
     blocked.fill(workValues);
     await blocked.submit();
     assert.equal(blocked.writes.length, 0, collection);
-    assert.match(blocked.get("#time-validation-message").textContent, collection === "employees" ? /choose who did the work|no active pay rate/ : /no active pay rate/);
+    assert.match(blocked.get("#time-validation-message").textContent, /is archived .*Restore it in Setup/);
     assert.equal(blocked.call("employeeContractOptions", "employee").length, 0);
   }
 });
@@ -630,14 +630,34 @@ test("Where you left off lists each contract's last entry and Continue fills the
   assert.equal(h.writes.length, 0, "Viewing or continuing never writes data");
 });
 
-test("missing pay rate message names the employee, contract and where to add the rate", async () => {
+test("hours save without any employee pay rate and create no payout", async () => {
   const initial = fixture();
   initial.employeeRates = [];
   const h = harness(initial);
+  assert.deepEqual(h.call("employeeContractOptions", "employee").map(([id]) => id), ["contract"], "Contracts are offered without a rate");
   h.fill(workValues);
   await h.submit();
-  assert.equal(h.writes.length, 0);
-  assert.match(h.get("#time-validation-message").textContent, /Synthetic person has no active pay rate for .*Synthetic contract\. Add one in Setup > Employee Rate/);
+  assert.equal(h.writes.length, 1);
+  const entry = h.writes[0].timeEntries[0];
+  assert.equal(entry.hours, 6);
+  assert.equal(entry.noPayout, true);
+  assert.equal(Object.hasOwn(entry, "rateUsd"), false);
+  assert.equal(h.writes[0].payouts.length, 0);
+  assert.match(h.get("#time-validation-message").textContent, /^Saved 6 hrs for 2026-11-02 to 2026-11-08\.$/);
+  const gross = h.call("timeEntryGrossTotal", entry);
+  assert.equal(gross, 150, "Income still uses the contract price");
+});
+
+test("adding a pay rate later and changing the hours links the entry to payouts again", async () => {
+  const initial = fixture();
+  initial.timeEntries = [{ id: "own", ...workValues, hours: 6, noPayout: true }];
+  const h = harness(initial);
+  h.fill({ ...workValues, editId: "own", hours: "7" });
+  await h.submit();
+  const entry = h.writes[0].timeEntries[0];
+  assert.equal(entry.rateUsd, 11);
+  assert.equal(Object.hasOwn(entry, "noPayout"), false);
+  assert.equal(h.writes[0].payouts[0].totalUsd, 77);
 });
 
 test("a paid payout can be corrected to match edited hours, with the change and note logged", async () => {
