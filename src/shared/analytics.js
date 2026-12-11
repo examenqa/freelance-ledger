@@ -59,7 +59,7 @@
 
     function label(collection, id, fallback) {
       const item = entities[collection]?.get(id);
-      return item ? String(item.shortName?.trim() || item.name || fallback) + (item.archived === true ? " (archived)" : "") : `${fallback}${id && id !== "__unknown__" ? ` [${id}]` : ""}`;
+      return item ? String(item.shortName?.trim() || item.name || fallback) + (item.archived === true ? (collection === "contracts" ? " (closed)" : " (archived)") : "") : `${fallback}${id && id !== "__unknown__" ? ` [${id}]` : ""}`;
     }
 
     function identity(contractId) {

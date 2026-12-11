@@ -338,7 +338,7 @@ test("new work ignores archived rates and rejects archived employees or contract
     blocked.fill(workValues);
     await blocked.submit();
     assert.equal(blocked.writes.length, 0, collection);
-    assert.match(blocked.get("#time-validation-message").textContent, /is archived .*Restore it in Setup/);
+    assert.match(blocked.get("#time-validation-message").textContent, collection === "contracts" ? /is closed\. Reopen it in Setup/ : /is archived .*Restore it in Setup/);
     assert.equal(blocked.call("employeeContractOptions", "employee").length, 0);
   }
 });
@@ -703,4 +703,114 @@ test("first-time Paid on a pending payout records no correction", async () => {
   await h.call("savePayoutPayment", initial.payouts[0].id, { paidDate: "2026-11-19", transactionId: "T1" });
   assert.equal(h.data().payouts[0].paid, true);
   assert.equal(h.data().payouts[0].corrections, undefined);
+});
+
+test("closing a contract hides it from Weekly Work and keeps every record unchanged", async () => {
+  const initial = fixture();
+  initial.timeEntries = [{ id: "history", ...workValues, hours: 6, rateUsd: 11, totalUsd: 66 }];
+  initial.incomingPayments = [{ id: "incoming", contractId: "contract", grossUsd: 150, received: false }];
+  const h = harness(initial);
+  const closing = h.call("closeContract", "contract");
+  assert.match(h.get("#contract-close-question").textContent, /Last hours logged: week ending 2026-11-08/);
+  assert.equal(h.get("#contract-close-date").value, "2026-11-08");
+  h.get("#contract-close-note").value = "  Project finished  ";
+  await h.get("#contract-close-save").dispatch("click");
+  await closing;
+  const saved = h.writes[0];
+  assert.equal(saved.contracts[0].archived, true);
+  assert.equal(saved.contracts[0].closedDate, "2026-11-08");
+  assert.equal(saved.contracts[0].closedNote, "Project finished");
+  assert.deepEqual(saved.timeEntries, initial.timeEntries);
+  assert.deepEqual(saved.incomingPayments, initial.incomingPayments);
+  assert.deepEqual(saved.employeeRates, initial.employeeRates);
+  assert.equal(h.call("employeeContractOptions", "employee").length, 0);
+  const contract = h.data().contracts[0];
+  assert.match(h.call("setupStateBadge", "contracts", contract), /Closed 2026-11-08.*Project finished/);
+  assert.match(h.call("setupItemAction", "contracts", contract, "contract"), /data-reopen-contract/);
+});
+
+test("cancelling the close dialog saves nothing", async () => {
+  const h = harness();
+  const closing = h.call("closeContract", "contract");
+  await h.get("#contract-close-cancel").dispatch("click");
+  await closing;
+  assert.equal(h.writes.length, 0);
+  assert.match(h.call("setupItemAction", "contracts", h.data().contracts[0], "contract"), /Close contract/);
+});
+
+test("hours already logged on a closed contract can still be corrected, new hours cannot", async () => {
+  const initial = fixture();
+  Object.assign(initial.contracts[0], { archived: true, closedDate: "2026-11-30" });
+  initial.timeEntries = [{ id: "history", ...workValues, hours: 6, rateUsd: 11, totalUsd: 66 }];
+  const h = harness(initial);
+  h.fill({ ...workValues, editId: "history", hours: "8" });
+  await h.submit();
+  assert.equal(h.writes.length, 1);
+  const entry = h.writes[0].timeEntries[0];
+  assert.equal(entry.hours, 8);
+  assert.equal(entry.rateUsd, 11);
+  assert.equal(entry.totalUsd, 88);
+  assert.equal(Object.hasOwn(entry, "noPayout"), false);
+
+  h.fill({ ...workValues, weekStart: "2026-11-09", weekEnd: "2026-11-15", editId: "" });
+  await h.submit();
+  assert.equal(h.writes.length, 1);
+  assert.match(h.get("#time-validation-message").textContent, /is closed\. Reopen it in Setup/);
+});
+
+test("reopening a contract makes it available again and removes the close details", async () => {
+  const initial = fixture();
+  Object.assign(initial.contracts[0], { archived: true, closedDate: "2026-11-30", closedNote: "ended" });
+  const h = harness(initial);
+  await h.call("reopenContract", "contract");
+  const contract = h.writes[0].contracts[0];
+  assert.equal(Object.hasOwn(contract, "archived"), false);
+  assert.equal(Object.hasOwn(contract, "closedDate"), false);
+  assert.equal(Object.hasOwn(contract, "closedNote"), false);
+  assert.equal(contract.priceUsd, 25);
+  assert.equal(h.call("employeeContractOptions", "employee").length, 1);
+});
+
+test("deleting a contract with history offers to close it instead", async () => {
+  const initial = fixture();
+  initial.timeEntries = [{ id: "history", ...workValues, hours: 6, rateUsd: 11, totalUsd: 66 }];
+  const h = harness(initial);
+  h.window.PaymentTrackerSetupLifecycle = require("../src/shared/setup-lifecycle");
+  const removing = h.call("removeItem", "contracts", "contract", "Synthetic contract");
+  await h.get("#contract-close-save").dispatch("click");
+  await removing;
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].contracts.length, 1);
+  assert.equal(h.writes[0].contracts[0].archived, true);
+  assert.deepEqual(h.writes[0].timeEntries, initial.timeEntries);
+});
+
+test("Weekly Work picks the only active person automatically", () => {
+  const h = harness();
+  const form = h.get("#time-form");
+  form.elements.employeeId.value = "";
+  h.call("applyDefaultWorkEmployee");
+  assert.equal(form.elements.employeeId.value, "employee");
+  assert.equal(h.writes.length, 0);
+});
+
+test("with several people, Weekly Work picks whoever last logged hours on an open contract", () => {
+  const initial = fixture();
+  initial.contracts.push({ ...initial.contracts[0], id: "closed", archived: true });
+  initial.employees.push({ id: "intern", name: "Synthetic intern" }, { id: "former", name: "Synthetic former", archived: true });
+  initial.timeEntries = [
+    { id: "a", employeeId: "employee", contractId: "contract", weekStart: "2026-11-02", weekEnd: "2026-11-08", hours: 6, noPayout: true },
+    { id: "b", employeeId: "intern", contractId: "closed", weekStart: "2026-11-09", weekEnd: "2026-11-15", hours: 4, noPayout: true },
+    { id: "c", employeeId: "former", contractId: "contract", weekStart: "2026-11-16", weekEnd: "2026-11-22", hours: 4, noPayout: true },
+  ];
+  const h = harness(initial);
+  assert.equal(h.call("defaultWorkEmployeeId"), "employee");
+  const form = h.get("#time-form");
+  form.elements.employeeId.value = "intern";
+  h.call("applyDefaultWorkEmployee");
+  assert.equal(form.elements.employeeId.value, "intern", "An explicit choice is kept");
+  form.elements.employeeId.value = "";
+  form.elements.editId.value = "a";
+  h.call("applyDefaultWorkEmployee");
+  assert.equal(form.elements.employeeId.value, "", "An open edit is left alone");
 });

@@ -23,7 +23,8 @@ independently in each currency at the application's two-decimal precision.
 Matching client filters count matching portions only. Parents are never added to
 their lines. Unresolved allocations stay visible without an invented balance.
 
-Archived entities remain included in historical reporting. Orphaned or ambiguous
+Archived entities, including closed contracts, remain included in historical
+reporting; a closed contract is labelled "(closed)". Orphaned or ambiguous
 identities stay visible. Client reporting follows the contract's **current**
 client association; the application cannot reconstruct a prior association that
 was not saved. Duplicate identities, overlapping work and ambiguous payment
