@@ -639,3 +639,48 @@ test("missing pay rate message names the employee, contract and where to add the
   assert.equal(h.writes.length, 0);
   assert.match(h.get("#time-validation-message").textContent, /Synthetic person has no active pay rate for .*Synthetic contract\. Add one in Setup > Employee Rate/);
 });
+
+test("a paid payout can be corrected to match edited hours, with the change and note logged", async () => {
+  const initial = paidWorkFixture();
+  const h = harness(initial);
+  h.fill({ ...workValues, editId: "paid-work", hours: "7" });
+  await h.submit();
+  assert.equal(h.data().payouts[0].totalUsd, 66, "Saving hours alone keeps the paid amount");
+  await h.call("savePayoutPayment", initial.payouts[0].id, { paidDate: "2026-11-20", transactionId: "SYNTHETIC-PAID", recalculate: true, note: "Logged one hour too few" });
+  const payout = h.data().payouts[0];
+  assert.equal(payout.paid, true);
+  assert.equal(payout.paidDate, "2026-11-20");
+  assert.equal(payout.totalHours, 7);
+  assert.equal(payout.totalUsd, 77);
+  assert.equal(payout.corrections.length, 1);
+  assert.equal(payout.corrections[0].note, "Logged one hour too few");
+  assert.match(payout.corrections[0].changes[0], /6 hrs \/ \$66\.00 → 7 hrs \/ \$77\.00/);
+  assert.match(payout.note, /Correction .*Logged one hour too few/);
+  assert.deepEqual(h.data().payoutPaymentStatus[initial.payouts[0].id], { paid: true, paidDate: "2026-11-20", transactionId: "SYNTHETIC-PAID" });
+});
+
+test("a payout marked paid by mistake can be marked not paid, and then follows the hours again", async () => {
+  const initial = paidWorkFixture();
+  const h = harness(initial);
+  await h.call("savePayoutPayment", initial.payouts[0].id, { unpaid: true, note: "Wrong week" });
+  let payout = h.data().payouts[0];
+  assert.equal(payout.paid, false);
+  assert.equal(payout.paidDate, "");
+  assert.equal(payout.transactionId, "");
+  assert.match(payout.corrections[0].changes[0], /Marked not paid \(was paid 2026-11-20, SYNTHETIC-PAID\)/);
+  assert.equal(h.data().payoutPaymentStatus[initial.payouts[0].id].paid, false);
+  h.fill({ ...workValues, editId: "paid-work", hours: "7" });
+  await h.submit();
+  payout = h.data().payouts[0];
+  assert.equal(payout.totalUsd, 77);
+});
+
+test("first-time Paid on a pending payout records no correction", async () => {
+  const initial = paidWorkFixture();
+  initial.payouts[0].paid = false;
+  initial.payoutPaymentStatus = {};
+  const h = harness(initial);
+  await h.call("savePayoutPayment", initial.payouts[0].id, { paidDate: "2026-11-19", transactionId: "T1" });
+  assert.equal(h.data().payouts[0].paid, true);
+  assert.equal(h.data().payouts[0].corrections, undefined);
+});

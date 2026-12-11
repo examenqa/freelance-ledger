@@ -367,6 +367,14 @@
           <label for="payout-paid-transaction">Transaction ID</label>
           <input id="payout-paid-transaction" type="text" placeholder="Txn ID" />
         </div>
+        <div id="payout-paid-correction" class="dialog-correction hidden">
+          <label class="dialog-check" for="payout-paid-recalc"><input id="payout-paid-recalc" type="checkbox" /> <span id="payout-paid-recalc-label">Update hours and amounts to match Weekly Work</span></label>
+          <div class="dialog-field">
+            <label for="payout-paid-note">Correction note (optional)</label>
+            <textarea id="payout-paid-note" placeholder="What changed and why"></textarea>
+          </div>
+          <button id="payout-paid-unpay" type="button" class="secondary-button">Mark as not paid</button>
+        </div>
         <button id="payout-paid-save" type="button">Save Payment</button>
       </div>
     </div>

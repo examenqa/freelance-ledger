@@ -33,7 +33,9 @@ does not change them or rewrite historical records. See the
 
 Saving hours never fails because of payout data. After the hours are saved, the
 app updates that week's pending payout when it can. A payout that is already
-marked paid is kept as recorded. Older entries with no saved pay rate reuse
+marked paid is kept as recorded until you correct it in Payouts > Update Paid,
+which can update it to match the current hours or mark it not paid, with an
+optional note; each correction is logged on the payout. Older entries with no saved pay rate reuse
 their contract's line from the saved payout; when no such line exists, the
 previous payout is kept and the save message names the entries and the fix.
 Week-progress markers (complete / no work) from earlier versions stay in the
@@ -41,7 +43,7 @@ data file but are no longer shown or changed.
 
 ## Verification coverage
 
-The full suite passes with 173 tests using synthetic records, VM fixtures and
+The full suite passes with 176 tests using synthetic records, VM fixtures and
 temporary storage. It covers financial preservation, validation, reporting,
 exports, workflow/recovery boundaries and Analytics contributor/filter behavior.
 Required runtime assets are included. The unused captured historical aggregate

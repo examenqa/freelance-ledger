@@ -1866,6 +1866,9 @@ function buildPayoutNote(payout) {
   } else {
     lines.push("Status: Pending");
   }
+  (payout.corrections || []).forEach((correction) => {
+    lines.push(`Correction ${correction.date}: ${[...(correction.changes || []), correction.note].filter(Boolean).join("; ")}`);
+  });
   return lines.join("\n");
 }
 
@@ -2156,7 +2159,7 @@ function reconcilePayoutWorkPeriods(sourceData, entries = []) {
   };
   for (const periodId of periodIds) {
     if (paidIds.has(periodId)) {
-      notices.push(`${describe(periodId)} is already marked paid, so the paid amount was left unchanged.`);
+      notices.push(`${describe(periodId)} is already marked paid, so the paid amount was left unchanged. To correct it, open Payouts and click Update Paid.`);
       continue;
     }
     let generated;
@@ -2466,6 +2469,51 @@ function editButton(collectionName, itemId, label) {
   return `<button class="secondary-button" data-edit="${collectionName}" data-id="${itemId}" data-label="${label}">Edit</button>`;
 }
 
+// Rebuilds a payout's hours and amounts from the current Weekly Work entries, or returns
+// null when an entry in that week has no saved pay rate and no saved line to reuse.
+function currentPayoutFromHours(payoutId, sourceData = data) {
+  try {
+    return buildGeneratedPayouts(sourceData, new Set([payoutId]))[0] || null;
+  } catch (error) {
+    if (error instanceof IncompletePayoutError) return null;
+    throw error;
+  }
+}
+
+// Records payment details for a payout. For a payout already marked paid it can also
+// recalculate it from current hours or mark it not paid; each correction is logged.
+async function savePayoutPayment(payoutId, details) {
+  const candidate = structuredClone(data);
+  const existing = byId(candidate.payouts, payoutId);
+  const wasPaid = existing.paid === true || candidate.payoutPaymentStatus?.[payoutId]?.paid === true;
+  let next = { ...existing };
+  const changes = [];
+  if (details.unpaid) {
+    next = { ...next, paid: false, paidDate: "", transactionId: "" };
+    changes.push(`Marked not paid (was paid ${existing.paidDate || existing.payoutDate}${existing.transactionId ? `, ${existing.transactionId}` : ""})`);
+  } else {
+    if (details.recalculate) {
+      const current = currentPayoutFromHours(payoutId, candidate);
+      if (!current) throw new Error("Some entries in this week have no saved pay rate, so the amounts can't be recalculated. Edit those entries in Records and click Save Time, then try again.");
+      changes.push(`Amounts updated to match Weekly Work: ${formatHours(Number(existing.totalHours) || 0)} hrs / ${moneyUsd.format(Number(existing.totalUsd) || 0)} → ${formatHours(current.totalHours)} hrs / ${moneyUsd.format(current.totalUsd)}`);
+      next = { ...next, contracts: current.contracts, totalHours: current.totalHours, totalUsd: current.totalUsd, totalInr: current.totalInr };
+    }
+    if (wasPaid && (existing.paidDate || "") !== details.paidDate) changes.push(`Paid date ${existing.paidDate || "-"} → ${details.paidDate}`);
+    if (wasPaid && (existing.transactionId || "") !== details.transactionId) changes.push(`Transaction ID ${existing.transactionId || "-"} → ${details.transactionId || "-"}`);
+    next = { ...next, paid: true, paidDate: details.paidDate, transactionId: details.transactionId };
+  }
+  if (wasPaid && (changes.length || details.note)) {
+    next.corrections = [...(existing.corrections || []), { date: dateInput(new Date()), changes, note: details.note || "" }];
+    if (Array.isArray(next.contracts)) next.note = buildPayoutNote(next);
+  }
+  candidate.payouts = candidate.payouts.map((item) => item.id === payoutId ? next : item);
+  candidate.payoutPaymentStatus = {
+    ...(candidate.payoutPaymentStatus || {}),
+    [payoutId]: next.paid ? { paid: true, paidDate: next.paidDate, transactionId: next.transactionId } : { paid: false },
+  };
+  await save(candidate);
+}
+
 function copyPayoutButton(itemId) {
   return `<button class="secondary-button" data-copy-payout="${itemId}">Copy Note</button>`;
 }
@@ -2480,6 +2528,8 @@ function payoutStatusPill(payout) {
   const meta = payout.paid
     ? `<br><small>${payout.paidDate || payout.payoutDate}${payout.transactionId ? `<br>${payout.transactionId}` : ""}</small>`
     : "";
+  const last = payout.corrections?.[payout.corrections.length - 1];
+  if (last) return `<span class="pill ${klass}">${label}</span>${meta}<br><small title="${escapeUiText([...last.changes, last.note].filter(Boolean).join(" · "))}">Corrected ${escapeUiText(last.date)}${last.note ? `: ${escapeUiText(last.note)}` : ""}</small>`;
   return `<span class="pill ${klass}">${label}</span>${meta}`;
 }
 
@@ -2527,6 +2577,26 @@ function openPayoutPaidDialog(payout, onSave) {
   let paymentMode = payout.paidDate && payout.paidDate !== payout.payoutDate ? "no" : "yes";
   lateFields.classList.toggle("hidden", paymentMode === "yes");
   saveButton.textContent = "Save Payment";
+  // Corrections to a paid payout: optional so the dialog still works without these controls.
+  const correction = modal.querySelector("#payout-paid-correction");
+  const recalcInput = modal.querySelector("#payout-paid-recalc");
+  const recalcLabel = modal.querySelector("#payout-paid-recalc-label");
+  const noteInput = modal.querySelector("#payout-paid-note");
+  const unpayButton = modal.querySelector("#payout-paid-unpay");
+  const canCorrect = Boolean(payout.paid && correction && recalcInput && noteInput && unpayButton);
+  correction?.classList.toggle("hidden", !canCorrect);
+  if (canCorrect) {
+    const current = currentPayoutFromHours(payout.id);
+    const differs = current && (round(current.totalHours) !== round(Number(payout.totalHours) || 0) || round(current.totalUsd) !== round(Number(payout.totalUsd) || 0));
+    recalcInput.checked = false;
+    recalcInput.disabled = !differs;
+    if (recalcLabel) recalcLabel.textContent = !current
+      ? "Amounts can't be recalculated: some entries in this week have no saved pay rate."
+      : differs
+        ? `Update to match Weekly Work: ${formatHours(Number(payout.totalHours) || 0)} hrs / ${moneyUsd.format(Number(payout.totalUsd) || 0)} → ${formatHours(current.totalHours)} hrs / ${moneyUsd.format(current.totalUsd)}`
+        : "Hours and amounts already match Weekly Work.";
+    noteInput.value = "";
+  }
 
   modal.classList.remove("hidden");
   modal.setAttribute("aria-hidden", "false");
@@ -2545,6 +2615,7 @@ function openPayoutPaidDialog(payout, onSave) {
       yesButton.removeEventListener("click", handleYes);
       noButton.removeEventListener("click", handleNo);
       saveButton.removeEventListener("click", handleSave);
+      unpayButton?.removeEventListener("click", handleUnpay);
       modal.removeEventListener("click", handleBackdrop);
       window.removeEventListener("keydown", handleKeydown);
       resolve(result);
@@ -2576,7 +2647,18 @@ function openPayoutPaidDialog(payout, onSave) {
       const result = {
         paidDate,
         transactionId: txnInput.value.trim(),
+        recalculate: Boolean(canCorrect && recalcInput.checked && !recalcInput.disabled),
+        note: canCorrect ? noteInput.value.trim() : "",
       };
+      await submit(result);
+    };
+
+    const handleUnpay = async () => {
+      if (saving || !canCorrect) return;
+      await submit({ unpaid: true, note: noteInput.value.trim() });
+    };
+
+    const submit = async (result) => {
       saving = true;
       [yesButton, noButton, saveButton, paidDateInput, txnInput].forEach((control) => { control.disabled = true; });
       saveButton.textContent = "Saving…";
@@ -2585,7 +2667,7 @@ function openPayoutPaidDialog(payout, onSave) {
         if (onSave) await onSave(result);
         cleanup(result);
       } catch (error) {
-        feedback.textContent = `Payment was not saved. ${error.message || "Please retry."} Your entered date and transaction are kept; retry after resolving the storage problem.`;
+        feedback.textContent = `Payment was not saved. ${error.message || "Please retry."} Your entries in this dialog are kept, so you can try again.`;
       } finally {
         saving = false;
         [yesButton, noButton, saveButton, paidDateInput, txnInput].forEach((control) => { control.disabled = false; });
@@ -2596,6 +2678,7 @@ function openPayoutPaidDialog(payout, onSave) {
     yesButton.addEventListener("click", handleYes);
     noButton.addEventListener("click", handleNo);
     saveButton.addEventListener("click", handleSave);
+    unpayButton?.addEventListener("click", handleUnpay);
     modal.addEventListener("click", handleBackdrop);
     window.addEventListener("keydown", handleKeydown);
   });
@@ -3307,15 +3390,7 @@ function bindForms() {
     const tableScrollTop = tableWrap?.scrollTop ?? 0;
     const result = await openPayoutPaidDialog(payout, async (details) => {
       if (!byId(data.payouts, payout.id)) throw new Error("This payout is no longer available. Close this dialog and reopen the payout.");
-      const candidate = structuredClone(data);
-      candidate.payouts = candidate.payouts.map((item) => item.id === payout.id
-        ? { ...item, paid: true, paidDate: details.paidDate, transactionId: details.transactionId }
-        : item);
-      candidate.payoutPaymentStatus = {
-        ...(candidate.payoutPaymentStatus || {}),
-        [payout.id]: { paid: true, paidDate: details.paidDate, transactionId: details.transactionId },
-      };
-      await save(candidate);
+      await savePayoutPayment(payout.id, details);
     });
     if (!result) return;
     window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
