@@ -18,5 +18,10 @@ logic is in `src/shared/`.
   `npm start` launches the application; prefer a fresh isolated review profile.
   `npm run dist` packages Windows NSIS outputs into ignored `dist/`. There is no
   build script and packaging is not installation approval.
+- For local browser tests and screenshots, use Playwright's own bundled Chromium
+  (`chromium.launch()` with no `channel` or `executablePath`). Never use headless
+  Microsoft Edge (`msedge`): it leaves blank windows behind in Windows Explorer.
+  If Chromium is missing, run `npx playwright install chromium` rather than
+  falling back to Edge.
 - Keep changes local and reviewable. Update the reporting contract or known
   limitations when a deliberate scope change affects totals or date grouping.
